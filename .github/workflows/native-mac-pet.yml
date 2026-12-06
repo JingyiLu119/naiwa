@@ -30,7 +30,7 @@ jobs:
           test -n "$app"
           cp examples/try-on.png "$(dirname "$app")/Naiwa-Outfit.png"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
-          /usr/bin/lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Naiwa"
+          /usr/bin/lipo "$app/Contents/MacOS/Naiwa" -verify_arch arm64 x86_64
           proof="$RUNNER_TEMP/naiwa-finder-proof.json"
           /usr/bin/open -n "$app" --args --smoke-proof "$proof" --quit-after-proof
           for n in {1..80}; do

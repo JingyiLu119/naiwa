@@ -53,7 +53,7 @@ fi
     -framework AppKit -framework Foundation -framework CoreGraphics -framework ImageIO -framework QuartzCore \
     "$srcdir/Pet.m" -o "$contents/MacOS/Naiwa"
 /bin/chmod 755 "$contents/MacOS/Naiwa"
-/usr/bin/lipo -verify_arch arm64 x86_64 "$contents/MacOS/Naiwa"
+/usr/bin/lipo "$contents/MacOS/Naiwa" -verify_arch arm64 x86_64
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --strict --verbose=2 "$app"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/Naiwa-Mac.zip"
