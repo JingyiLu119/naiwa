@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, show, and update a standalone desktop pet for the current desktop user."""
+"""Compatibility launcher for Windows and legacy exports. The persistent Mac player uses wardrobe.py."""
 import argparse
 from contextlib import contextmanager
 import io

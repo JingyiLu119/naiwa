@@ -1,6 +1,6 @@
 ---
 name: naiwa-wardrobe
-description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿 PNG，并自动打开独立悬浮桌宠；适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
+description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿 PNG，并自动打开独立悬浮桌宠；在 Mac 的同一只奶蛙上自动换装并保留悬停大笑，也可打开 .naiwa 穿搭文件。适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
 ---
 
 # 奶蛙换装
@@ -19,15 +19,16 @@ Accept **one garment photo** and a brief prompt. Use the included `assets/naiwa-
 
 Run `dress.py --garment SHIRT --layout WORK/source.json --output WORK/try-on.png`. The renderer reads the built-in pose automatically. Inspect the preview. Check the frog's side face, eyes and hands, the neckline, and whether the reference pattern and hem were retained. If background or skin comes through, adjust the source points and rerender. A large chest design can be partly occluded by the hands folded across the belly. Preserve that overlap and mention it if it matters to the user.
 
-By default, show a **standalone desktop pet**. This works in a local WorkBuddy task or a local Codex task on Windows or macOS. Ordinary requests such as “给奶蛙穿上这件” include showing it on the desktop. In the same turn, run:
+## Apply the outfit
 
-```text
-desktop_pet.py --image WORK/try-on.png --name "奶蛙·衣服简称"
-```
+For ordinary requests, show the dressed desktop pet automatically. Keep the full uncropped transparent try-on PNG.
 
-Invoke it through the same Python or bundled launcher as the fitting script. This creates a standalone native viewer in the user's application-data folder; on a subsequent run it switches the outfit in the existing window. The viewer can be dragged and closed by right-click. It can be reopened later using the returned launcher. The desktop app itself uses built-in OS facilities. Do not open the assistant's Pets settings or require a built-in pet picker for this workflow.
+- **Local Mac (WorkBuddy or Codex).** Run `wardrobe.py --image WORK/try-on.png --name NAME`. This saves the new idle pose and sixteen matching laugh frames together. The running Mac pet puts on the outfit in its current window. The native player is installed on first use if necessary. Read the returned JSON. Report the outfit as visible only for `status=visible`, which includes an acknowledgment from the Mac window. For `unconfirmed`, return the saved outfit location and the reported error if present.
+- **Remote chat for a Mac user.** Run `wardrobe.py --image WORK/try-on.png --name NAME --export WORK/Outfit.naiwa` and return the single outfit file. A user who already has the live wardrobe pet opens this file to switch outfits. The app also accepts it via the right-click outfit picker. A user coming from v3 or earlier needs the live wardrobe player once. Use the signed player ZIP bundled under `scripts/viewer/naiwa-mac-app.zip` and return the outfit file beside the player's download for the first launch. An open Mac cannot receive a file directly from a remote chat session.
+- **Local Windows.** Run `desktop_pet.py --image WORK/try-on.png --name NAME`. The existing Windows pet reloads the PNG and keeps its window. Report visibility only after the viewer returns `status=visible`; return the existing launcher for reopening. For a first portable Windows export from another host, run `desktop_pet.py --image WORK/try-on.png --platform windows --output-root WORK --no-launch` and return the complete folder as a ZIP.
+- **Preview only.** Return the try-on PNG when explicitly requested. For a deliberately custom pose, pass `--static` to wardrobe.py to use the Mac wardrobe without hover frames. The default animated pose uses the bundled original.
 
-Read the final JSON. Say that the frog appeared or changed clothes **only** when `status` is `visible`, which requires a fresh acknowledgment from the GUI. Return the PNG and the launcher location. If `unconfirmed`, the files were prepared. Check the returned directory's `viewer.log` and, on Windows, `viewer-error.txt` for an actionable error, report that desktop display was unconfirmed, and give the launcher. Avoid starting duplicate pets in a loop. Honor normal host approvals for launching a local app. On a cloud computer or a remote shell, explicitly export with `--platform windows|macos --output-root WORK --no-launch` for the user's OS and return the complete generated folder (zip it for transfer, preserving Mac executable permissions). A window on a cloud desktop is distinct from a window on the user's screen. For a preview-only request, return just the image.
+Run the scripts through the launchers below when necessary. For each subsequent clothing request, use the same local account and default wardrobe location. Keep the wardrobe private to this user. Return a new app only when the user explicitly asks for a new player or needs the one-time installation.
 
 Keep original geometry for each new outfit. If the user explicitly wants **Codex's own Pets selector**, the optional legacy `pack_pet.py --image WORK/try-on.png --name NAME --output-root PETROOT` exports its sprite sheet. This is opt-in only. If the user explicitly wants a different character image or pose, the renderer also accepts `--pet CHARACTER` with a full custom layout. This optional authoring route is separate from the one-photo default.
 
@@ -35,7 +36,7 @@ Keep original geometry for each new outfit. If the user explicitly wants **Codex
 
 Execute in the environment containing the attachment. Use its Python with Pillow when available. Otherwise let the bundled launcher provision lightweight dependencies in the user cache. Resolve the Skill path and pass paths as separate arguments. Do not call an image API, start a cloud service, install ComfyUI or download model weights.
 
-- macOS: `bash scripts/runner-macos.sh dress.py ...` (also for `guide.py` and `desktop_pet.py`).
+- macOS: `bash scripts/runner-macos.sh dress.py ...` (also for `guide.py`, `wardrobe.py` and `desktop_pet.py`).
 - Windows: from the Skill directory run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/runner-windows.ps1 dress.py ...`.
 - Linux/developer testing: use the environment's Python with Pillow.
 

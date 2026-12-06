@@ -1,8 +1,11 @@
 """Run on a disposable Mac/Windows desktop. The runner discards its test pet on exit."""
 import argparse
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -63,6 +66,75 @@ def verify(result, folder, platform, color, expected_status):
     return revision
 
 
+def recolor_public_shirt(source, output):
+    with Image.open(source) as photo:
+        pet = photo.convert("RGBA")
+    dots = pet.load()
+    # Recolor a blue fabric area well below the fixed face/eyes. Preserve all alpha.
+    for y in range(360, 510):
+        for x in range(100, 365):
+            red, green, blue, alpha = dots[x, y]
+            if blue > red + 40 and blue > green + 10:
+                dots[x, y] = (blue, green, red, alpha)
+    pet.save(output)
+
+
+def check_worn_outfit(live, source, response, red_shirt):
+    assert response["status"] == "visible" and response["frame_count"] == 16, response
+    saved = plistlib.loads((live / "current.naiwa").read_bytes())
+    assert saved["format"] == "naiwa.outfit.v1" and saved["revision"] == response["revision"]
+    assert len(saved["frames"]) == 16
+    with Image.open(source) as expected, Image.open(io.BytesIO(saved["idle"])) as actual:
+        assert expected.size == actual.size == (518, 846)
+        assert expected.convert("RGBA").tobytes() == actual.convert("RGBA").tobytes()
+    unique = set()
+    for frame in saved["frames"]:
+        with Image.open(io.BytesIO(frame)) as decoded:
+            pixels = decoded.convert("RGBA")
+            assert pixels.size == (518, 846)
+            red, _, blue, alpha = pixels.getpixel((250, 450))
+            assert alpha > 200 and ((red > blue + 25) if red_shirt else (blue > red + 25))
+            unique.add(hashlib.sha256(pixels.tobytes()).digest())
+    assert len(unique) >= 2, "Sixteen still copies would not be a laugh"
+    ack = json.loads((live / "shown.json").read_text())
+    assert (ack["revision"], ack["pid"], ack["window_number"]) == (
+        response["revision"], response["pid"], response["window_number"]), ack
+
+
+def check_packaged_mac_wardrobe(skill, work):
+    from live_wardrobe_smoke import app_files, native_pids
+
+    home = work / "Fresh wardrobe user"
+    live = home / "Live"
+    installed = home / "Player-v4" / "Naiwa.app"
+    assert not home.exists()
+    blue = ROOT / "examples" / "try-on.png"
+    red = work / "Red shirt.png"
+    recolor_public_shirt(blue, red)
+    identity = previous = bundle = None
+    for source, warm in [(blue, False), (red, True)]:
+        result = subprocess.run(
+            ["/bin/bash", "scripts/runner-macos.sh", "wardrobe.py", "--image", str(source),
+             "--name", source.stem, "--root", str(live)],
+            cwd=skill, capture_output=True, text=True, timeout=120)
+        if result.returncode:
+            raise RuntimeError(f"Packaged wardrobe failed: {result.stdout}\n{result.stderr}")
+        response = json.loads(result.stdout)
+        check_worn_outfit(live, source, response, red_shirt=warm)
+        assert list(home.rglob("Naiwa.app")) == [installed]
+        assert native_pids() == {response["pid"]}
+        if warm:
+            assert (response["pid"], response["window_number"]) == identity
+            assert response["revision"] != previous
+            assert app_files(installed) == bundle, "Changing outfits modified or replaced the installed app"
+        else:
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(installed)], check=True)
+            identity = (response["pid"], response["window_number"])
+            previous = response["revision"]
+            bundle = app_files(installed)
+        print("Packaged Mac wardrobe:", response, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export-only", choices=LAUNCHERS, metavar="PLATFORM",
@@ -98,6 +170,8 @@ def main():
     updated_revision = verify(changed, folder, platform, orange, "visible")
     assert updated_revision != visible_revision, "Second launch reused the previous visible acknowledgment"
     print(f"{platform}: initial display and outfit switch both acknowledged")
+    if sys.platform == "darwin":
+        check_packaged_mac_wardrobe(skill, work)
 
 
 if __name__ == "__main__":

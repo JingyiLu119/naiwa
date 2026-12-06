@@ -10,7 +10,7 @@
 
 ## Codex
 
-把这句话发到本机 Codex 对话框：
+在本机 Codex 对话框粘贴下面这句话。
 
 ```text
 请从 https://github.com/JingyiLu119/naiwa/tree/main/skills/naiwa-wardrobe 安装奶蛙换装 Skill。如果已安装旧版，请更新到最新版。
@@ -18,7 +18,7 @@
 
 ## 试穿
 
-上传一张短袖的正面照，再说：
+上传一张短袖的正面照，再发这句话。
 
 > 给奶蛙穿上这件，放到我的桌面上。
 
@@ -28,8 +28,12 @@
 
 ![奶蛙穿上示例短袖](examples/try-on.png)
 
-## 桌宠如何运行
+## 自动换装
 
-- **Windows** 用系统自带的 Windows PowerShell 和 WPF 打开透明置顶窗口。**macOS** 用系统自带的 JXA 和 AppKit 显示奶蛙。两者都支持移动和退出，无需安装 Codex 或单独的桌宠程序。
-- 每次换装只要一张短袖图。图片在本机 CPU 上处理，用到助手自己的识图额度，无需生图 API Key。首次如果缺少 Python 和 Pillow，Skill 会自动准备轻量依赖。请按本机提示确认必要的下载、桌宠文件写入或打开窗口。
-- 想重新打开上次的造型，可以双击助手返回的 `Naiwa.app`（Mac）或 `Start-Naiwa.cmd`（Windows）。任务运行在云电脑时，可让助手导出对应平台的桌宠文件夹，下载解压后本机双击启动。
+**Mac** 用一个常驻的原生 App 显示奶蛙。本机 Codex 或 WorkBuddy 收到新的短袖照片后，Skill 会为衣服生成试穿图和捧腹笑动画，在原窗口里换装。第一次运行时会准备播放器，之后只更新穿搭。拖动过的奶蛙会留在原处。退出再打开会穿着上次的衣服。
+
+**在远程对话里**可以让助手返回一个 `.naiwa` 穿搭文件。打开它，或从奶蛙的右键菜单选择穿搭，正在运行的奶蛙就会换装。用过旧版奶蛙的朋友首次需要换成衣橱版 App。[下载 Mac 衣橱播放器](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip)
+
+**Windows** 通过系统自带的 Windows PowerShell 和 WPF 在同一个透明窗口里更新试穿图。Windows 版可通过 `Start-Naiwa.cmd` 重新打开。
+
+衣服在本机 CPU 上处理，识图使用助手自身的额度。首次若缺少 Python 或 Pillow，Skill 会在用户缓存中准备依赖。整个过程无需生图 API Key。
