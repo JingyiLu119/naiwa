@@ -1,0 +1,50 @@
+"""Build the WorkBuddy upload package from the published wardrobe skill."""
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME = "naiwa-wardrobe"
+SOURCE = ROOT / "skills" / NAME
+DEST = ROOT / "dist" / "naiwa-wardrobe-workbuddy.zip"
+HEADER = """---
+name: naiwa-wardrobe
+display_name: 奶蛙换装
+display_name_en: Naiwa Wardrobe
+description: 上传一张短袖照片，给奶蛙穿上它并自动打开独立桌宠。触发语包括给奶蛙穿上这件、奶蛙换装、把奶蛙放到桌面上。
+description_zh: 使用内置的侧身奶蛙，制作透明试穿图并在本机开启可拖动的独立悬浮桌宠。
+description_en: Dress the included Naiwa frog from one shirt photo and open an independent floating pet on a local Windows or macOS desktop.
+version: "1.1.0"
+author: "JingyiLu119"
+examples_zh:
+  - "给奶蛙穿上这件，放到我的桌面上。"
+examples_en:
+  - "Put this shirt on Naiwa and show it on my desktop."
+---
+"""
+
+
+def main():
+    markdown = (SOURCE / "SKILL.md").read_text(encoding="utf-8")
+    head, divider, body = markdown.partition("\n---\n")
+    if not divider or not head.startswith("---\n"):
+        raise ValueError("Invalid skill frontmatter")
+    files = {"SKILL.md": (HEADER + body.replace("assets/naiwa-side", "templates/naiwa-side")).encode("utf-8")}
+    for item in sorted((SOURCE / "scripts").rglob("*")):
+        if item.is_file() and item.suffix in {".py", ".sh", ".js", ".ps1"}:
+            files[item.relative_to(SOURCE).as_posix()] = item.read_bytes()
+    for file in ("naiwa-side.png", "naiwa-side.json"):
+        files["templates/" + file] = (SOURCE / "assets" / file).read_bytes()
+
+    DEST.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(DEST, "w") as output:
+        for rel, content in sorted(files.items()):
+            info = ZipInfo(f"{NAME}/{rel}", (2026, 1, 1, 0, 0, 0))
+            info.compress_type = ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = ((0o100755 if rel.endswith(".sh") else 0o100644) << 16)
+            output.writestr(info, content)
+    print(DEST)
+
+
+if __name__ == "__main__":
+    main()

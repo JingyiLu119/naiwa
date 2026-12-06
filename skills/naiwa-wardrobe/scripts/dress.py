@@ -9,6 +9,9 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
+# WorkBuddy packages store reusable art under templates/.
+if not ASSETS.is_dir():
+    ASSETS = ASSETS.parent / "templates"
 BUNDLED_PET = ASSETS / "naiwa-side.png"
 BUNDLED_LAYOUT = ASSETS / "naiwa-side.json"
 PANEL = (

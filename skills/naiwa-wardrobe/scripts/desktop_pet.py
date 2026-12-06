@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Build, show, and update a standalone desktop pet for the current desktop user."""
+import argparse
+from contextlib import contextmanager
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from PIL import Image, ImageOps
+
+VIEWERS = Path(__file__).resolve().parent / "viewer"
+PACKAGE = "Naiwa-Desktop-Pet"
+MARKER = ".naiwa-desktop-v1"
+MAX_WAIT_SECONDS = 12
+
+MAC_START = """#!/bin/sh
+set -eu
+contents=$(CDPATH= cd "$(dirname "$0")/.." && pwd -P)
+resources="$contents/Resources"
+parent=$(CDPATH= cd "$contents/../.." && pwd -P)
+image="$resources/pet.png"
+if [ -f "$parent/.naiwa-desktop-v1" ] && [ -f "$parent/pet.png" ]; then
+    image="$parent/pet.png"
+fi
+exec /usr/bin/osascript -l JavaScript "$resources/macos-pet.js" "$image"
+"""
+WINDOWS_START = """@echo off
+start "" "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0windows-pet.ps1"
+"""
+
+
+def local_platform():
+    return {"darwin": "macos", "win32": "windows"}.get(sys.platform)
+
+
+def app_data(target):
+    if target == "macos":
+        return Path.home() / "Library" / "Application Support" / "NaiwaWardrobe"
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "NaiwaWardrobe"
+
+
+def write_file(path, data, executable=False):
+    """Replace a complete file, including when a viewer is refreshing the same outfit."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file() and path.read_bytes() == data:
+        if executable:
+            path.chmod(0o755)
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".naiwa-", delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+        except BaseException:
+            f.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        if executable:
+            temp.chmod(0o755)
+        for attempt in range(15):
+            try:
+                temp.replace(path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 14:
+                    raise
+                time.sleep(.045)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def folder_lock(parent):
+    """Serialize installs, including the first one. OS releases the lock after a crash."""
+    parent.mkdir(parents=True, exist_ok=True)
+    with (parent / ".naiwa-pet-install.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            if lock.seek(0, os.SEEK_END) == 0:
+                lock.write(b"0")
+                lock.flush()
+            for attempt in range(150):
+                try:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if attempt == 149:
+                        raise
+                    time.sleep(.15)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def prepare_sprite(path):
+    with Image.open(path) as source:
+        sprite = ImageOps.exif_transpose(source).convert("RGBA")
+    alpha = sprite.getchannel("A")
+    bounds = alpha.getbbox()
+    if not bounds or alpha.getextrema()[0] != 0:
+        raise ValueError("Use the transparent try-on PNG produced by dress.py.")
+    sprite = sprite.crop(bounds)
+    sprite.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    stream = io.BytesIO()
+    sprite.save(stream, "PNG")
+    return stream.getvalue()
+
+
+def make_launcher(directory, target, photo, revision):
+    if target == "windows":
+        write_file(directory / "windows-pet.ps1", (VIEWERS / "windows-pet.ps1").read_bytes())
+        launcher = directory / "Start-Naiwa.cmd"
+        write_file(launcher, WINDOWS_START.replace("\n", "\r\n").encode("ascii"))
+        return launcher
+    launcher = directory / "Naiwa.app"
+    contents = launcher / "Contents"
+    properties = {
+        "CFBundleExecutable": "Naiwa",
+        "CFBundleIdentifier": "app.naiwawardrobe.pet",
+        "CFBundleName": "Naiwa",
+        "CFBundleDisplayName": "奶蛙桌宠",
+        "CFBundleVersion": "1",
+        "CFBundlePackageType": "APPL",
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+    }
+    write_file(contents / "Info.plist", plistlib.dumps(properties))
+    resources = contents / "Resources"
+    write_file(resources / "macos-pet.js", (VIEWERS / "macos-pet.js").read_bytes())
+    # A copied .app can also display the outfit when separated from the outer folder.
+    write_file(resources / "pet.png", photo)
+    write_file(resources / "revision.txt", revision.encode("ascii"))
+    write_file(contents / "MacOS" / "Naiwa", MAC_START.encode("ascii"), executable=True)
+    return launcher
+
+
+def acknowledged(directory, revision, seconds):
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            if (directory / "shown.txt").read_text(encoding="utf-8-sig").strip() == revision:
+                return True
+        except (OSError, UnicodeError):
+            pass
+        if time.monotonic() >= until:
+            return False
+        time.sleep(.12)
+
+
+def start_viewer(directory, target, launcher):
+    if target == "macos":
+        script = launcher / "Contents" / "Resources" / "macos-pet.js"
+        with (directory / "viewer.log").open("ab") as log:
+            subprocess.Popen(["/usr/bin/osascript", "-l", "JavaScript", str(script), str(directory / "pet.png")],
+                             cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             start_new_session=True, close_fds=True)
+        return
+    powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    args = [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-STA",
+            "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", str(directory / "windows-pet.ps1")]
+    with (directory / "viewer.log").open("ab") as log:
+        subprocess.Popen(args, cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                         close_fds=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True, type=Path, help="Transparent dressed PNG.")
+    parser.add_argument("--name", default="奶蛙", help="Name for this outfit.")
+    parser.add_argument("--platform", choices=("macos", "windows"), default=local_platform())
+    parser.add_argument("--output-root", type=Path, help="Parent folder for the standalone pet.")
+    parser.add_argument("--no-launch", action="store_true", help="Prepare a portable pet without starting it.")
+    args = parser.parse_args()
+    if not args.platform or (not args.no_launch and args.platform != local_platform()):
+        parser.error("Launch on a local macOS or Windows desktop, or export with --platform and --no-launch.")
+    if args.no_launch and args.platform != local_platform() and args.output_root is None:
+        parser.error("Specify --output-root when exporting for another operating system.")
+    parent = (args.output_root or app_data(args.platform)).expanduser().resolve()
+    directory = parent / PACKAGE
+    try:
+        photo = prepare_sprite(args.image)
+        with folder_lock(parent):
+            marker = directory / MARKER
+            directory.mkdir(exist_ok=True)
+            if not marker.is_file() and any(directory.iterdir()):
+                raise ValueError(f"Destination contains unrelated files: {directory}. Choose another output root.")
+            write_file(marker, b"Naiwa desktop pet\n")
+            revision = uuid.uuid4().hex
+            launcher = make_launcher(directory, args.platform, photo, revision)
+            write_file(directory / "pet.png", photo)
+            write_file(directory / "revision.txt", revision.encode("ascii"))
+            result = {"status": "exported", "platform": args.platform, "outfit": args.name,
+                      "directory": str(directory), "launcher": str(launcher), "revision": revision}
+            if not args.no_launch:
+                try:
+                    if not acknowledged(directory, revision, 1.25):
+                        start_viewer(directory, args.platform, launcher)
+                    result["status"] = "visible" if acknowledged(directory, revision, MAX_WAIT_SECONDS) else "unconfirmed"
+                except (OSError, subprocess.SubprocessError) as exc:
+                    result.update(status="unconfirmed", error=str(exc))
+            # ASCII escapes keep machine-readable output usable on localized Windows consoles.
+            print(json.dumps(result))
+            return 2 if result["status"] == "unconfirmed" else 0
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        parser.exit(1, f"Desktop pet preparation failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
