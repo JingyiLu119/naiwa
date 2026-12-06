@@ -113,7 +113,7 @@ static NSData *ReadOutfitBytes(NSURL *url, NSError **error) {
 }
 
 static NSString *OutfitBasename(NSString *name) {
-    NSMutableCharacterSet *unsafe = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0, 32)];
+    NSMutableCharacterSet *unsafe = [[NSCharacterSet characterSetWithRange:NSMakeRange(0, 32)] mutableCopy];
     [unsafe addCharactersInString:@"/:\\\x7f"];
     NSString *clean = [[name componentsSeparatedByCharactersInSet:unsafe] componentsJoinedByString:@"_"];
     NSCharacterSet *ends = [NSCharacterSet characterSetWithCharactersInString:@" ."];
@@ -138,8 +138,9 @@ static BOOL SaveToCollection(NSURL *folder, NaiwaOutfit *outfit, NSData *bytes, 
     BOOL saved = NO;
     for (NSString *name in names) {
         NSURL *dest = [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"naiwa"]];
-        if (FileStamp(dest)) {
-            if ([ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
+        struct stat st;
+        if (lstat(dest.fileSystemRepresentation, &st) == 0) {
+            if (S_ISREG(st.st_mode) && [ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
             continue;
         }
         if (!stage) {
@@ -152,7 +153,8 @@ static BOOL SaveToCollection(NSURL *folder, NaiwaOutfit *outfit, NSData *bytes, 
             if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
             break;
         }
-        if ([ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
+        if (lstat(dest.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) &&
+            [ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
     }
     if (stage) unlink(stage.fileSystemRepresentation);
     if (!saved && error && !*error) *error = PackError(@"衣橱中已有同名同版本、内容不同的穿搭。");
