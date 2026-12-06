@@ -7,11 +7,12 @@ import subprocess
 import sys
 import tempfile
 from uuid import UUID
+from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "skills" / "naiwa-wardrobe" / "scripts" / "desktop_pet.py"
+PACKAGE = ROOT / "dist" / "naiwa-wardrobe-workbuddy.zip"
 LAUNCHERS = {"macos": "Naiwa.app", "windows": "Start-Naiwa.cmd"}
 
 
@@ -21,11 +22,18 @@ def make_pet(path, color):
         pet.save(path)
 
 
-def run_cli(source, destination, platform, export_only):
-    command = [sys.executable, str(CLI), "--image", str(source), "--output-root", str(destination)]
+def run_cli(skill, source, destination, platform, export_only):
+    if sys.platform == "darwin":
+        command = ["/bin/bash", "scripts/runner-macos.sh", "desktop_pet.py"]
+    elif sys.platform == "win32":
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                   "-File", "scripts/runner-windows.ps1", "desktop_pet.py"]
+    else:
+        command = [sys.executable, "scripts/desktop_pet.py"]
+    command.extend(["--image", str(source), "--output-root", str(destination)])
     if export_only:
         command.extend(["--platform", platform, "--no-launch"])
-    result = subprocess.run(command, capture_output=True, text=True, timeout=75)
+    result = subprocess.run(command, cwd=skill, capture_output=True, text=True, timeout=75)
     if result.returncode:
         folder = destination / "Naiwa-Desktop-Pet"
         details = "\n".join(p.name + ": " + p.read_text(encoding="utf-8-sig", errors="replace")[-3500:]
@@ -65,6 +73,9 @@ def main():
         parser.error("Use a Mac/Windows desktop, or specify --export-only macos|windows.")
     work = Path(tempfile.mkdtemp(prefix="naiwa smoke ", dir=os.environ.get("RUNNER_TEMP")))
     print(f"Test files: {work}", flush=True)
+    with ZipFile(PACKAGE) as bundle:
+        bundle.extractall(work / "Installed skills")
+    skill = work / "Installed skills" / "naiwa-wardrobe"
     output = work / "Desktop pets"
     folder = output / "Naiwa-Desktop-Pet"
     source = work / "pet input.png"
@@ -72,18 +83,18 @@ def main():
     orange = (233, 123, 37, 255)
 
     make_pet(source, blue)
-    first = run_cli(source, output, platform, export_only=True)
+    first = run_cli(skill, source, output, platform, export_only=True)
     first_revision = verify(first, folder, platform, blue, "exported")
     assert not (folder / "shown.txt").exists(), "Plain export reported a shown revision"
     if options.export_only:
         print(f"Export succeeded on {platform}")
         return
 
-    initial = run_cli(source, output, platform, export_only=False)
+    initial = run_cli(skill, source, output, platform, export_only=False)
     visible_revision = verify(initial, folder, platform, blue, "visible")
     assert visible_revision != first_revision, "Launch reused the export revision"
     make_pet(source, orange)
-    changed = run_cli(source, output, platform, export_only=False)
+    changed = run_cli(skill, source, output, platform, export_only=False)
     updated_revision = verify(changed, folder, platform, orange, "visible")
     assert updated_revision != visible_revision, "Second launch reused the previous visible acknowledgment"
     print(f"{platform}: initial display and outfit switch both acknowledged")

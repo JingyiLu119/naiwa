@@ -1,5 +1,5 @@
 # A local, standalone WPF viewer. Run with Windows PowerShell 5.1 in STA mode.
-param([string] $ImagePath = (Join-Path $PSScriptRoot 'pet.png'))
+param([string] $ImagePath)
 $ErrorActionPreference = 'Stop'
 $diagFolder = $PSScriptRoot
 $phase = 'starting'
@@ -75,6 +75,7 @@ try {
         throw 'Start this viewer with powershell.exe -STA.'
     }
     Write-ViewerPhase 'opening image and acquiring package mutex'
+    if ([string]::IsNullOrEmpty($ImagePath)) { $ImagePath = [IO.Path]::Combine($PSScriptRoot, 'pet.png') }
     $imageFile = Get-Item -LiteralPath $ImagePath -ErrorAction Stop
     $folder = $imageFile.Directory.FullName
     $revisionPath = [IO.Path]::Combine($folder, 'revision.txt')

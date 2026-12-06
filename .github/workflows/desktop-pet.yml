@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - dist/naiwa-wardrobe-workbuddy.zip
       - skills/naiwa-wardrobe/scripts/desktop_pet.py
       - skills/naiwa-wardrobe/scripts/viewer/**
       - tests/desktop_pet_smoke.py
