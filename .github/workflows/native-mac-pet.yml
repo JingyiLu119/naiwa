@@ -4,6 +4,9 @@ on:
     paths:
       - "tools/macos-pet/**"
       - "tests/make_hover_fixture.py"
+      - "tests/live_wardrobe_smoke.py"
+      - "skills/naiwa-wardrobe/scripts/wardrobe.py"
+      - "skills/naiwa-wardrobe/scripts/*laugh*.py"
       - ".github/workflows/native-mac-pet.yml"
   workflow_dispatch:
 permissions:
@@ -46,16 +49,16 @@ jobs:
             return 1
           }
           visible="$RUNNER_TEMP/naiwa-finder-proof.json"
-          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --smoke-proof "$visible" --quit-after-proof
+          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --wardrobe-root "$dest/legacy-visible" --smoke-proof "$visible" --quit-after-proof
           wait_for_proof "$visible"
           hover="$RUNNER_TEMP/naiwa-hover-proof.json"
-          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --smoke-hover "$hover" --quit-after-proof -TestSystemReducedMotion NO
+          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --wardrobe-root "$dest/legacy-hover" --smoke-hover "$hover" --quit-after-proof -TestSystemReducedMotion NO
           wait_for_proof "$hover"
           limited="$RUNNER_TEMP/naiwa-reduced-proof.json"
-          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --smoke-hover "$limited" --quit-after-proof -TestSystemReducedMotion YES
+          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --wardrobe-root "$dest/legacy-limited" --smoke-hover "$limited" --quit-after-proof -TestSystemReducedMotion YES
           wait_for_proof "$limited"
           override="$RUNNER_TEMP/naiwa-local-preference-proof.json"
-          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --smoke-hover "$override" --quit-after-proof -TestSystemReducedMotion YES -AlwaysPlayBellyLaugh YES
+          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --wardrobe-root "$dest/legacy-override" --smoke-hover "$override" --quit-after-proof -TestSystemReducedMotion YES -AlwaysPlayBellyLaugh YES
           wait_for_proof "$override"
           python3 - "$visible" "$hover" "$limited" "$override" <<'PYTHON'
           import json, sys
@@ -77,6 +80,17 @@ jobs:
           print("Reduced motion and per-app override verified")
           PYTHON
           shasum -a 256 "$archive"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test live outfits and Finder document import
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install pillow==12.2.0
+          python tests/live_wardrobe_smoke.py \
+            --app "$RUNNER_TEMP/Naiwa Finder Test/Naiwa.app" \
+            --archive "$RUNNER_TEMP/naiwa-build/Naiwa-Mac.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Naiwa-Mac-native

@@ -21,8 +21,7 @@ def chunk(label, data):
     return struct.pack(">I", len(data)) + label + data + struct.pack(">I", zlib.crc32(label + data))
 
 
-def write_sprite(path, frame=None):
-    body = (24, 138, 120, 255)
+def write_sprite(path, frame=None, body=(24, 138, 120, 255)):
     face = (25, 28, 38, 255)
     pixels = bytearray()
     for y in range(HEIGHT):

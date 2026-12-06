@@ -4,11 +4,30 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <unistd.h>
+#import <fcntl.h>
+#import <sys/file.h>
+#import <sys/stat.h>
+#import <errno.h>
+#import <string.h>
 
 @interface PetImageView : NSImageView
+@property (copy) BOOL (^importDocument)(NSURL *);
 @end
 
 @implementation PetImageView
+- (NSURL *)droppedFile:(id<NSDraggingInfo>)drag {
+    NSArray *items = [drag.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    NSURL *file = items.count == 1 ? items.firstObject : nil;
+    return [file.pathExtension.lowercaseString isEqual:@"naiwa"] ? file : nil;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
+    return [self droppedFile:drag] ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
+    NSURL *file = [self droppedFile:drag];
+    return file && self.importDocument && self.importDocument(file);
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     return YES;
 }
@@ -51,6 +70,82 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     }];
 }
 
+@interface NaiwaOutfit : NSObject
+@property (copy) NSString *revision;
+@property (copy) NSString *name;
+@property (strong) NSImage *idle;
+@property (copy) NSArray<NSImage *> *frames;
+@end
+@implementation NaiwaOutfit
+@end
+
+static NSString *FileStamp(NSURL *url) {
+    struct stat st;
+    if (stat(url.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return nil;
+    return [NSString stringWithFormat:@"%llu:%llu:%lld:%ld:%lld",
+            (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
+            (long long)st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec, (long long)st.st_size];
+}
+
+static NSError *PackError(NSString *message) {
+    return [NSError errorWithDomain:@"app.naiwawardrobe.live" code:1
+                           userInfo:@{NSLocalizedDescriptionKey:message}];
+}
+
+static NSImage *DocumentSprite(NSData *data) {
+    if (![data isKindOfClass:NSData.class] || data.length < 8 ||
+        memcmp(data.bytes, "\x89PNG\r\n\x1a\n", 8) != 0) return nil;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!src) return nil;
+    NSDictionary *opts = @{(__bridge NSString *)kCGImageSourceShouldCacheImmediately:@YES};
+    CGImageRef pixels = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+    CFRelease(src);
+    if (!pixels) return nil;
+    NSImage *sprite = [[NSImage alloc] initWithCGImage:pixels size:NSMakeSize(CGImageGetWidth(pixels), CGImageGetHeight(pixels))];
+    CGImageRelease(pixels);
+    return sprite;
+}
+
+static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
+    if (!bytes) {
+        if (error) *error = PackError(@"未能读取穿搭文件。");
+        return nil;
+    }
+    NSPropertyListFormat fmt;
+    id obj = [NSPropertyListSerialization propertyListWithData:bytes options:NSPropertyListImmutable format:&fmt error:error];
+    if (!obj) return nil;
+    if (![obj isKindOfClass:NSDictionary.class] || fmt != NSPropertyListBinaryFormat_v1_0 ||
+        ![obj[@"format"] isEqual:@"naiwa.outfit.v1"] ||
+        ![obj[@"name"] isKindOfClass:NSString.class] || ![obj[@"revision"] isKindOfClass:NSString.class] ||
+        [obj[@"revision"] length] != 32 ||
+        [obj[@"revision"] rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location != NSNotFound ||
+        ![obj[@"frames"] isKindOfClass:NSArray.class]) {
+        if (error) *error = PackError(@"无法识别穿搭文件的格式或版本。");
+        return nil;
+    }
+    NaiwaOutfit *outfit = [NaiwaOutfit new];
+    outfit.revision = obj[@"revision"];
+    outfit.name = obj[@"name"];
+    outfit.idle = DocumentSprite(obj[@"idle"]);
+    if (!outfit.idle) {
+        if (error) *error = PackError(@"穿搭主图不是可读取的 PNG。");
+        return nil;
+    }
+    NSMutableArray *frames = [NSMutableArray array];
+    for (NSData *data in obj[@"frames"]) {
+        @autoreleasepool {
+            NSImage *frame = DocumentSprite(data);
+            if (!frame || !NSEqualSizes(frame.size, outfit.idle.size)) {
+                if (error) *error = PackError(@"动画帧损坏或大小与主图不一致。");
+                return nil;
+            }
+            [frames addObject:frame];
+        }
+    }
+    outfit.frames = frames;
+    return outfit;
+}
+
 @interface PetDelegate : NSObject <NSApplicationDelegate>
 @property (strong) NSPanel *panel;
 @property (strong) PetImageView *petView;
@@ -73,6 +168,22 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
 @property NSPoint probePointer;
 @property NSUInteger priorEntries;
 @property (strong) NSMutableSet<NSData *> *probeImages;
+@property (strong) NSURL *wardrobe;
+@property (strong) NSURL *currentFile;
+@property (copy) NSString *activeRevision;
+@property (copy) NSString *activeStamp;
+@property (copy) NSString *checkedStamp;
+@property (copy) NSString *ackStamp;
+@property BOOL loading;
+@property int lockFD;
+@property BOOL secondary;
+@property BOOL wardrobeProof;
+@property BOOL provingSwitch;
+@property (strong) NSDictionary *readyProof;
+@property (strong) NSData *priorIdle;
+@property (strong) NSSet<NSData *> *priorSprites;
+@property NSRect priorFrame;
+@property (copy) NSString *priorRevision;
 @end
 
 @implementation PetDelegate
@@ -93,6 +204,146 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     [NSApp terminate:nil];
 }
 
+- (BOOL)prepareWardrobe:(NSError **)error {
+    NSFileManager *files = NSFileManager.defaultManager;
+    if (![files createDirectoryAtURL:self.wardrobe withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+    self.currentFile = [self.wardrobe URLByAppendingPathComponent:@"current.naiwa"];
+    NSURL *lock = [self.wardrobe URLByAppendingPathComponent:@"viewer.lock"];
+    self.lockFD = open(lock.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (self.lockFD >= 0) {
+        if (flock(self.lockFD, LOCK_EX | LOCK_NB) == 0) return YES;
+        if (errno == EWOULDBLOCK) {
+            close(self.lockFD); self.lockFD = -1; self.secondary = YES;
+            return YES;
+        }
+    }
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+    return NO;
+}
+
+- (BOOL)importOutfit:(NSURL *)url seed:(BOOL)seed error:(NSError **)error {
+    NSData *bytes = [NSData dataWithContentsOfURL:url options:0 error:error];
+    if (!bytes || !DecodeOutfit(bytes, error)) return NO;
+    if (!seed) return [bytes writeToURL:self.currentFile options:NSDataWritingAtomic error:error];
+    // Install the initial example only if no other publisher has won first use.
+    NSURL *temp = [self.wardrobe URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    if (![bytes writeToURL:temp options:NSDataWritingWithoutOverwriting error:error]) return NO;
+    int result = link(temp.fileSystemRepresentation, self.currentFile.fileSystemRepresentation);
+    int linkError = errno;
+    unlink(temp.fileSystemRepresentation);
+    if (result == 0 || linkError == EEXIST) return YES;
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:linkError userInfo:nil];
+    return NO;
+}
+
+- (BOOL)openOutfitFile:(NSURL *)url {
+    NSError *error = nil;
+    if ([self importOutfit:url seed:NO error:&error]) {
+        if (self.panel && !self.secondary) [self checkWardrobe:nil];
+        return YES;
+    }
+    if (self.proofPath) {
+        NSLog(@"穿搭读取失败：%@", error.localizedDescription);
+    } else {
+        NSAlert *alert = [NSAlert alertWithError:error ?: PackError(@"无法打开穿搭文件。")];
+        [alert runModal];
+    }
+    return NO;
+}
+
+- (void)application:(NSApplication *)app openFiles:(NSArray<NSString *> *)names {
+    BOOL ok = YES;
+    for (NSString *path in names) {
+        ok = [self openOutfitFile:[NSURL fileURLWithPath:path]] && ok;
+    }
+    [app replyToOpenOrPrint:ok ? NSApplicationDelegateReplySuccess : NSApplicationDelegateReplyFailure];
+}
+- (void)chooseOutfit:(id)sender {
+    NSOpenPanel *picker = NSOpenPanel.openPanel;
+    picker.title = @"打开奶蛙穿搭";
+    picker.message = @"请选择 .naiwa 穿搭文件。首次启动可以选择解压文件夹中的 Naiwa-Initial.naiwa。";
+    picker.prompt = @"穿上";
+    picker.canChooseDirectories = NO;
+    picker.allowsMultipleSelection = NO;
+    picker.allowedFileTypes = @[@"naiwa"];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([picker runModal] == NSModalResponseOK) [self openOutfitFile:picker.URL];
+}
+
+- (void)acknowledgeIfCurrent {
+    if (!self.activeRevision || [self.activeStamp isEqual:self.ackStamp] ||
+        !self.panel.isVisible || self.panel.windowNumber <= 0 || self.petView.window != self.panel ||
+        ![FileStamp(self.currentFile) isEqual:self.activeStamp]) return;
+    [self.petView displayIfNeeded]; [self.panel displayIfNeeded]; [CATransaction flush];
+    NSPoint origin = self.panel.frame.origin;
+    NSDictionary *ack = @{@"revision":self.activeRevision, @"pid":@(getpid()), @"window_number":@(self.panel.windowNumber),
+                          @"x":@(origin.x), @"y":@(origin.y), @"frame_count":@(self.frames.count)};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:ack options:0 error:nil];
+    NSURL *shown = [self.wardrobe URLByAppendingPathComponent:@"shown.json"];
+    if ([FileStamp(self.currentFile) isEqual:self.activeStamp] &&
+        [data writeToURL:shown options:NSDataWritingAtomic error:nil]) self.ackStamp = self.activeStamp;
+}
+
+- (void)applySnapshot:(NaiwaOutfit *)outfit stamp:(NSString *)stamp {
+    // A single main-thread update keeps the current panel, location and hover phase.
+    self.idle = outfit.idle;
+    self.frames = outfit.frames;
+    self.pixelSize = outfit.idle.size;
+    self.activeRevision = outfit.revision;
+    self.activeStamp = stamp;
+    self.frameIndex = -1;
+    if (!self.frames.count) self.laughing = NO;
+    self.petView.image = self.idle;
+    [self checkHover:nil];
+    [self updateMotion:nil];
+    [self acknowledgeIfCurrent];
+    if (self.wardrobeProof && self.readyProof && !self.provingSwitch && ![self.priorRevision isEqual:self.activeRevision]) {
+        self.provingSwitch = YES;
+        [self checkWindow:0];
+    }
+}
+
+- (void)checkWardrobe:(NSTimer *)timer {
+    if (self.secondary || self.loading) return;
+    NSString *stamp = FileStamp(self.currentFile);
+    if (!stamp || [stamp isEqual:self.checkedStamp]) {
+        [self acknowledgeIfCurrent];
+        return;
+    }
+    self.loading = YES;
+    NSURL *url = self.currentFile;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSError *err = nil;
+            NSData *bytes = [NSData dataWithContentsOfURL:url options:0 error:&err];
+            NaiwaOutfit *outfit = bytes ? DecodeOutfit(bytes, &err) : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.loading = NO;
+                if (![stamp isEqual:FileStamp(url)]) { [self checkWardrobe:nil]; return; }
+                if (!outfit) {
+                    // An unreadable file can recover without a change of inode or size.
+                    if (bytes) self.checkedStamp = stamp;
+                    NSLog(@"Keeping the previous outfit: %@", err.localizedDescription);
+                    return;
+                }
+                self.checkedStamp = stamp;
+                [self applySnapshot:outfit stamp:stamp];
+            });
+        }
+    });
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    if (self.secondary || self.lockFD < 0) return;
+    NSURL *shown = [self.wardrobe URLByAppendingPathComponent:@"shown.json"];
+    NSData *saved = [NSData dataWithContentsOfURL:shown];
+    NSDictionary *ack = saved ? [NSJSONSerialization JSONObjectWithData:saved options:0 error:nil] : nil;
+    if ([ack isKindOfClass:NSDictionary.class] && [ack[@"pid"] intValue] == getpid()) {
+        [NSFileManager.defaultManager removeItemAtURL:shown error:nil];
+    }
+    close(self.lockFD); self.lockFD = -1;
+}
+
 - (NSURL *)outfitURL {
     NSFileManager *files = NSFileManager.defaultManager;
     NSURL *parent = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
@@ -102,56 +353,63 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     NSURL *embedded = [NSBundle.mainBundle URLForResource:@"pet" withExtension:@"png"];
     if (embedded) return embedded;
     if (self.proofPath) return nil;
-    NSURL *last = [NSUserDefaults.standardUserDefaults URLForKey:@"SelectedHoverOutfitV3"];
+    NSURL *last = [NSUserDefaults.standardUserDefaults URLForKey:@"SelectedHoverOutfitV4"];
     if (last.isFileURL && [files isReadableFileAtPath:last.path] && FrameFiles(last).count >= 2) return last;
 
-    NSOpenPanel *open = NSOpenPanel.openPanel;
-    open.title = @"选择奶蛙穿搭图片";
-    open.message = @"请选择解压文件夹中的 Naiwa-Outfit.png，并将 Naiwa-Laugh 动画文件夹放在这张图旁边。";
-    open.prompt = @"显示桌宠";
-    open.canChooseFiles = YES;
-    open.canChooseDirectories = NO;
-    open.allowsMultipleSelection = NO;
-    open.allowedFileTypes = @[@"png"];
-    [NSApp activateIgnoringOtherApps:YES];
-    return [open runModal] == NSModalResponseOK ? open.URL : nil;
+    return nil;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    NSURL *url = [self outfitURL];
-    if (!url) {
-        if (self.proofPath) [self fail:@"No pet image was available for the desktop smoke test."];
-        else [NSApp terminate:nil];
+    if (self.secondary) {
+        // LaunchServices can open a second copy from another location. Accept
+        // its incoming document events, then let the original process display them.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [NSApp terminate:nil];
+        });
         return;
     }
-    NSImage *art = ReadSprite(url);
-    if (!art) {
-        [self fail:@"桌宠图片缺失或无法读取，请重新解压。"];
-        return;
-    }
-    self.idle = art;
-    self.pixelSize = art.size;
-    self.frameIndex = -1;
-    NSMutableArray<NSImage *> *frames = [NSMutableArray array];
-    for (NSURL *frameURL in FrameFiles(url)) {
-        NSImage *frame = ReadSprite(frameURL);
-        if (!frame || !NSEqualSizes(frame.size, art.size)) {
-            [self fail:@"动画帧不完整或尺寸不匹配，请重新解压整个文件夹。"];
-            return;
-        }
-        [frames addObject:frame];
-    }
-    NSURL *embedded = [NSBundle.mainBundle URLForResource:@"pet" withExtension:@"png"];
-    BOOL staticEmbedded = !self.hoverProof && [url isEqual:embedded] && frames.count == 0;
-    if (frames.count < 2 && !staticEmbedded) {
-        [self fail:@"请把解压得到的 Naiwa-Laugh 动画文件夹放在 Naiwa-Outfit.png 旁边，再打开桌宠。"];
-        return;
-    }
-    self.frames = frames;
-    if (!self.proofPath && ![url isEqual:[NSBundle.mainBundle URLForResource:@"pet" withExtension:@"png"]]) {
-        [NSUserDefaults.standardUserDefaults setURL:url forKey:@"SelectedHoverOutfitV3"];
-    }
+    dispatch_async(dispatch_get_main_queue(), ^{ [self startWindow]; });
+}
 
+- (void)startWindow {
+    if (!FileStamp(self.currentFile)) {
+        NSURL *seed = [NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Naiwa-Initial.naiwa"];
+        if (FileStamp(seed)) [self importOutfit:seed seed:YES error:nil];
+    }
+    NSString *startStamp = FileStamp(self.currentFile);
+    NaiwaOutfit *now = startStamp ? DecodeOutfit([NSData dataWithContentsOfURL:self.currentFile], nil) : nil;
+    if (!now) {
+        NSURL *url = [self outfitURL];
+        if (url) {
+            NSImage *art = ReadSprite(url);
+            if (!art) { [self fail:@"桌宠图片缺失或无法读取，请重新解压。"]; return; }
+            NSMutableArray *frames = [NSMutableArray array];
+            for (NSURL *frameURL in FrameFiles(url)) {
+                NSImage *frame = ReadSprite(frameURL);
+                if (!frame || !NSEqualSizes(frame.size, art.size)) { [self fail:@"动画帧损坏或尺寸不匹配。"]; return; }
+                [frames addObject:frame];
+            }
+            BOOL embedded = [url isEqual:[NSBundle.mainBundle URLForResource:@"pet" withExtension:@"png"]];
+            if (frames.count < 2 && !(embedded && !self.hoverProof && !frames.count)) {
+                [self fail:@"请把 Naiwa-Laugh 动画文件夹放在 Naiwa-Outfit.png 旁边。"]; return;
+            }
+            now = [NaiwaOutfit new]; now.idle = art; now.frames = frames;
+        } else {
+            if (!self.proofPath) [self chooseOutfit:nil];
+            startStamp = FileStamp(self.currentFile);
+            now = startStamp ? DecodeOutfit([NSData dataWithContentsOfURL:self.currentFile], nil) : nil;
+            if (!now) {
+                if (self.proofPath) [self fail:@"No complete outfit was available for the smoke test."];
+                else [NSApp terminate:nil];
+                return;
+            }
+        }
+    }
+    self.idle = now.idle;
+    self.frames = now.frames;
+    self.pixelSize = now.idle.size;
+    self.frameIndex = -1;
+    if (now.revision) { self.activeRevision = now.revision; self.activeStamp = startStamp; self.checkedStamp = startStamp; }
     NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     if (!screen) {
         [self fail:@"请在已登录的 Mac 桌面中打开应用。"];
@@ -184,7 +442,10 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     container.layer.backgroundColor = NSColor.clearColor.CGColor;
     panel.contentView = container;
     PetImageView *view = [[PetImageView alloc] initWithFrame:NSMakeRect(pad, pad, size.width, size.height)];
-    view.image = art;
+    view.image = self.idle;
+    __weak PetDelegate *owner = self;
+    view.importDocument = ^BOOL(NSURL *file) { return [owner openOutfitFile:file]; };
+    [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     view.imageScaling = NSImageScaleProportionallyUpOrDown;
     view.imageFrameStyle = NSImageFrameNone;
     view.editable = NO;
@@ -192,6 +453,7 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     view.toolTip = @"移到奶蛙身上看它大笑，拖动移动，右键退出";
     [view setAccessibilityLabel:@"奶蛙桌宠"];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"奶蛙桌宠"];
+    [menu addItemWithTitle:@"打开穿搭…" action:@selector(chooseOutfit:) keyEquivalent:@""].target = self;
     if (self.frames.count >= 2) {
         self.fullLaughItem = [menu addItemWithTitle:@"始终播放完整大笑" action:@selector(toggleFullLaugh:) keyEquivalent:@""];
         self.fullLaughItem.target = self;
@@ -207,14 +469,15 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     [self updateMotion:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMotion:)
                                                          name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
-    if (self.frames.count >= 2) {
-        NSTimer *hoverTimer = [NSTimer timerWithTimeInterval:1.0/30.0 target:self selector:@selector(checkHover:)
-                                                    userInfo:nil repeats:YES];
-        hoverTimer.tolerance = 0.006;
-        [NSRunLoop.mainRunLoop addTimer:hoverTimer forMode:NSRunLoopCommonModes];
-    } else {
-        view.toolTip = @"拖动移动，右键退出";
-    }
+    NSTimer *hoverTimer = [NSTimer timerWithTimeInterval:1.0/30.0 target:self selector:@selector(checkHover:)
+                                                userInfo:nil repeats:YES];
+    hoverTimer.tolerance = 0.006;
+    [NSRunLoop.mainRunLoop addTimer:hoverTimer forMode:NSRunLoopCommonModes];
+    NSTimer *changes = [NSTimer timerWithTimeInterval:0.40 target:self selector:@selector(checkWardrobe:)
+                                             userInfo:nil repeats:YES];
+    changes.tolerance = 0.05;
+    [NSRunLoop.mainRunLoop addTimer:changes forMode:NSRunLoopCommonModes];
+    [self acknowledgeIfCurrent];
     if (self.proofPath) [self checkWindow:0];
 }
 
@@ -233,6 +496,7 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
 }
 
 - (void)checkHover:(NSTimer *)timer {
+    if (!self.frames.count) return;
     NSPoint point = [self.petView convertPoint:[self.panel convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
     BOOL over = self.panel.isVisible && [self idleCoversLocalPoint:point];
     CFTimeInterval now = CACurrentMediaTime();
@@ -345,6 +609,23 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
             proof[@"reentry_restart"] = @YES;
             proof[@"cursor_verified"] = @YES;
             proof[@"status"] = @"hover_verified";
+            if (self.wardrobeProof) {
+                BOOL samePID = [self.readyProof[@"pid"] intValue] == getpid();
+                BOOL sameWindow = [self.readyProof[@"window_number"] integerValue] == self.panel.windowNumber;
+                BOOL sameFrame = NSEqualRects(self.priorFrame, self.panel.frame);
+                BOOL newIdle = ![self.priorIdle isEqual:self.idle.TIFFRepresentation];
+                NSMutableSet *freshFrames = [self.probeImages mutableCopy];
+                [freshFrames minusSet:self.priorSprites];
+                if (!samePID || !sameWindow || !sameFrame || !newIdle || !freshFrames.count) {
+                    [self fail:@"Live replacement did not preserve the window and replace both idle and displayed animation pixels."]; return;
+                }
+                proof[@"same_pid"] = @(samePID); proof[@"same_window"] = @(sameWindow);
+                proof[@"same_position"] = @(sameFrame); proof[@"idle_changed"] = @(newIdle);
+                proof[@"hover_changed"] = @(freshFrames.count > 0);
+                proof[@"previous_revision"] = self.priorRevision; proof[@"revision"] = self.activeRevision;
+                proof[@"x"] = @(self.panel.frame.origin.x); proof[@"y"] = @(self.panel.frame.origin.y);
+                proof[@"status"] = @"wardrobe_verified";
+            }
             [self restorePointer];
             NSError *err = nil;
             NSData *bytes = [NSJSONSerialization dataWithJSONObject:proof options:0 error:&err];
@@ -426,6 +707,33 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
                                 @"windowserver_onscreen": @YES, @"floating_level": @(self.panel.level),
                                 @"window_opaque": @(self.panel.isOpaque),
                                 @"background_alpha": @(self.panel.backgroundColor.alphaComponent)} mutableCopy];
+        if (self.wardrobeProof && !self.readyProof) {
+            if (!self.activeRevision) { [self fail:@"The wardrobe test requires an initial current.naiwa."]; return; }
+            NSPoint origin = self.panel.frame.origin;
+            [self.panel setFrameOrigin:NSMakePoint(origin.x - 42, origin.y + 25)];
+            [self.panel displayIfNeeded]; [CATransaction flush];
+            self.priorFrame = self.panel.frame;
+            self.priorRevision = self.activeRevision;
+            self.priorIdle = self.idle.TIFFRepresentation;
+            NSMutableSet *oldFrames = [NSMutableSet set];
+            for (NSImage *sprite in self.frames) {
+                NSData *data = sprite.TIFFRepresentation;
+                if (data) [oldFrames addObject:data];
+            }
+            self.priorSprites = oldFrames;
+            proof[@"status"] = @"wardrobe_ready";
+            proof[@"revision"] = self.priorRevision;
+            proof[@"x"] = @(self.priorFrame.origin.x);
+            proof[@"y"] = @(self.priorFrame.origin.y);
+            proof[@"frame_count"] = @(self.frames.count);
+            self.readyProof = [proof copy];
+            self.ackStamp = nil;
+            [self acknowledgeIfCurrent];
+            NSString *readyPath = [self.proofPath stringByAppendingString:@".ready"];
+            NSData *ready = [NSJSONSerialization dataWithJSONObject:proof options:0 error:nil];
+            if (![ready writeToFile:readyPath atomically:YES]) [self fail:@"Could not write wardrobe test ready marker."];
+            return;
+        }
         if (self.hoverProof) {
             [self smokeHoverStage:0 proof:proof];
             return;
@@ -451,11 +759,27 @@ int main(int argc, const char *argv[]) {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         __attribute__((objc_precise_lifetime)) PetDelegate *delegate = [[PetDelegate alloc] init];
+        delegate.lockFD = -1;
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        NSUInteger rootIndex = [args indexOfObject:@"--wardrobe-root"];
+        if (rootIndex != NSNotFound) {
+            if (rootIndex + 1 >= args.count || ![args[rootIndex+1] isAbsolutePath]) {
+                fprintf(stderr, "--wardrobe-root requires an absolute directory path\n"); return 2;
+            }
+            delegate.wardrobe = [NSURL fileURLWithPath:args[rootIndex+1] isDirectory:YES];
+        } else {
+            NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+            delegate.wardrobe = [support URLByAppendingPathComponent:@"NaiwaWardrobe/Live" isDirectory:YES];
+        }
         NSUInteger i = [args indexOfObject:@"--smoke-proof"];
         if (i == NSNotFound) {
             i = [args indexOfObject:@"--smoke-hover"];
             delegate.hoverProof = i != NSNotFound;
+        }
+        if (i == NSNotFound) {
+            i = [args indexOfObject:@"--smoke-wardrobe"];
+            delegate.wardrobeProof = i != NSNotFound;
+            delegate.hoverProof = delegate.wardrobeProof;
         }
         if (i != NSNotFound) {
             if (i + 1 >= args.count || ![args[i + 1] isAbsolutePath]) {
@@ -464,6 +788,10 @@ int main(int argc, const char *argv[]) {
             }
             delegate.proofPath = args[i + 1];
             delegate.quitAfterProof = [args containsObject:@"--quit-after-proof"];
+        }
+        NSError *error = nil;
+        if (![delegate prepareWardrobe:&error]) {
+            fprintf(stderr, "Cannot open wardrobe: %s\n", error.localizedDescription.UTF8String); return 1;
         }
         app.delegate = delegate;
         [app run];

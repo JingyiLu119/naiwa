@@ -6,6 +6,8 @@ on:
     paths:
       - dist/naiwa-wardrobe-workbuddy.zip
       - skills/naiwa-wardrobe/scripts/desktop_pet.py
+      - skills/naiwa-wardrobe/scripts/runner-macos.sh
+      - skills/naiwa-wardrobe/scripts/runner-windows.ps1
       - skills/naiwa-wardrobe/scripts/viewer/**
       - tests/desktop_pet_smoke.py
       - .github/workflows/desktop-pet.yml
