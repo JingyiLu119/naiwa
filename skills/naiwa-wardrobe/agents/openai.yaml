@@ -1,0 +1,4 @@
+interface:
+  display_name: "奶蛙换装"
+  short_description: "给侧身站立的奶蛙换上照片里的短袖，生成透明试穿图和桌宠外观"
+  default_prompt: "用 $naiwa-wardrobe 给图一侧身站着的奶蛙穿上图二的短袖。"
