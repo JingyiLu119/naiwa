@@ -61,6 +61,7 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
 @property (copy) NSArray<NSImage *> *frames;
 @property BOOL laughing;
 @property BOOL reduceMotion;
+@property (strong) NSMenuItem *fullLaughItem;
 @property CFTimeInterval enteredAt;
 @property NSInteger frameIndex;
 @property NSUInteger entries;
@@ -191,6 +192,11 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     view.toolTip = @"移到奶蛙身上看它大笑，拖动移动，右键退出";
     [view setAccessibilityLabel:@"奶蛙桌宠"];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"奶蛙桌宠"];
+    if (self.frames.count >= 2) {
+        self.fullLaughItem = [menu addItemWithTitle:@"始终播放完整大笑" action:@selector(toggleFullLaugh:) keyEquivalent:@""];
+        self.fullLaughItem.target = self;
+        [menu addItem:NSMenuItem.separatorItem];
+    }
     NSMenuItem *quit = [menu addItemWithTitle:@"退出桌宠" action:@selector(terminate:) keyEquivalent:@""];
     quit.target = NSApp;
     view.menu = menu;
@@ -361,11 +367,24 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
     });
 }
 
+- (void)toggleFullLaugh:(NSMenuItem *)item {
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    [settings setBool:![settings boolForKey:@"AlwaysPlayBellyLaugh"] forKey:@"AlwaysPlayBellyLaugh"];
+    [self updateMotion:nil];
+}
+
 - (void)updateMotion:(NSNotification *)notification {
     CALayer *layer = self.petView.layer;
     [layer removeAnimationForKey:@"pet.idle"];
-    self.reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    if (self.reduceMotion || self.laughing) return;
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    BOOL systemReduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    if (self.hoverProof && [settings objectForKey:@"TestSystemReducedMotion"] != nil) {
+        systemReduce = [settings boolForKey:@"TestSystemReducedMotion"];
+    }
+    BOOL fullLaugh = [settings boolForKey:@"AlwaysPlayBellyLaugh"];
+    self.fullLaughItem.state = fullLaugh ? NSControlStateValueOn : NSControlStateValueOff;
+    self.reduceMotion = systemReduce && !fullLaugh;
+    if (systemReduce || self.laughing) return;
     CABasicAnimation *motion = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
     motion.fromValue = @(-1.5);
     motion.toValue = @(1.5);
