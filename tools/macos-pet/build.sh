@@ -32,12 +32,12 @@ cat > "$contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleExecutable</key><string>Naiwa</string>
-  <key>CFBundleIdentifier</key><string>app.naiwawardrobe.blackoutfit</string>
+  <key>CFBundleIdentifier</key><string>app.naiwawardrobe.bellylaugh</string>
   <key>CFBundleName</key><string>Naiwa</string>
   <key>CFBundleDisplayName</key><string>奶蛙桌宠</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>2</string>
-  <key>CFBundleShortVersionString</key><string>2.0</string>
+  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>3.0</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -48,6 +48,9 @@ PLIST
 /usr/bin/plutil -lint "$contents/Info.plist" >/dev/null
 if [[ $asset != --external ]]; then
     /bin/cp "$asset" "$contents/Resources/pet.png"
+    if [[ -d "$(dirname "$asset")/Naiwa-Laugh" ]]; then
+        /usr/bin/ditto "$(dirname "$asset")/Naiwa-Laugh" "$contents/Resources/Naiwa-Laugh"
+    fi
 fi
 /usr/bin/xcrun --sdk macosx clang -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -O2 -fobjc-arc -fblocks \
     -framework AppKit -framework Foundation -framework CoreGraphics -framework ImageIO -framework QuartzCore \

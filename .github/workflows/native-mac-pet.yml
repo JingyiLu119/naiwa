@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - "tools/macos-pet/**"
+      - "tests/make_hover_fixture.py"
       - ".github/workflows/native-mac-pet.yml"
   workflow_dispatch:
 permissions:
@@ -18,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/macos-pet/build.sh --external "$RUNNER_TEMP/naiwa-build"
-      - name: Check ZIP and launch through Launch Services
+      - name: Check native window and pointer-triggered animation
         shell: bash
         run: |
           set -euo pipefail
@@ -26,26 +27,44 @@ jobs:
           dest="$RUNNER_TEMP/Naiwa Finder Test"
           mkdir -p "$dest"
           /usr/bin/ditto -x -k "$archive" "$dest"
-          app=$(find "$dest" -name 'Naiwa.app' -type d -print -quit)
-          test -n "$app"
-          cp examples/try-on.png "$(dirname "$app")/Naiwa-Outfit.png"
+          app="$dest/Naiwa.app"
+          test -x "$app/Contents/MacOS/Naiwa"
+          test ! -f "$app/Contents/Resources/pet.png"
+          test ! -d "$app/Contents/Resources/Naiwa-Laugh"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
           /usr/bin/lipo "$app/Contents/MacOS/Naiwa" -verify_arch arm64 x86_64
-          proof="$RUNNER_TEMP/naiwa-finder-proof.json"
-          /usr/bin/open -n "$app" --args --smoke-proof "$proof" --quit-after-proof
-          for n in {1..80}; do
-            if test -s "$proof"; then break; fi
-            sleep .25
-          done
-          test -s "$proof"
-          python3 - "$proof" <<'PYTHON'
+          python3 tests/make_hover_fixture.py "$dest"
+          viewer_log="$RUNNER_TEMP/naiwa-test-stderr.log"
+          wait_for_proof() {
+            local proof=$1
+            for n in {1..100}; do
+              if [[ -s "$proof" ]]; then return 0; fi
+              sleep .25
+            done
+            echo "Native app did not write the expected proof: $proof" >&2
+            if [[ -s "$viewer_log" ]]; then cat "$viewer_log" >&2; fi
+            return 1
+          }
+          visible="$RUNNER_TEMP/naiwa-finder-proof.json"
+          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --smoke-proof "$visible" --quit-after-proof
+          wait_for_proof "$visible"
+          hover="$RUNNER_TEMP/naiwa-hover-proof.json"
+          /usr/bin/open -n --stderr "$viewer_log" "$app" --args --smoke-hover "$hover" --quit-after-proof
+          wait_for_proof "$hover"
+          python3 - "$visible" "$hover" <<'PYTHON'
           import json, sys
-          with open(sys.argv[1]) as file:
-              window = json.load(file)
-          assert window["status"] == "visible" and window["windowserver_onscreen"]
-          assert window["background_alpha"] == 0 and not window["window_opaque"]
-          assert window["pixel_width"] > 0 and window["pixel_height"] > 0
-          print(window)
+          from pathlib import Path
+          window, animation = [json.loads(Path(path).read_text()) for path in sys.argv[1:]]
+          print("Window:", window)
+          print("Hover:", animation)
+          assert window["status"] == "visible" and window["windowserver_onscreen"] is True
+          assert window["background_alpha"] == 0 and window["window_opaque"] is False
+          assert (window["pixel_width"], window["pixel_height"]) == (518, 846)
+          assert animation["status"] == "hover_verified"
+          assert all(animation[key] is True for key in (
+              "windowserver_onscreen", "cursor_verified", "transparent_idle", "reset_on_exit", "reentry_restart"
+          ))
+          assert animation["frame_count"] == 12 and animation["distinct_frames"] >= 2
           PYTHON
           shasum -a 256 "$archive"
       - uses: actions/upload-artifact@v4
