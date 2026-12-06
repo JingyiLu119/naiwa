@@ -18,6 +18,7 @@ from PIL import Image
 SCRIPTS = Path(__file__).resolve().parent
 DEFAULT_ROOT = Path.home() / "Library" / "Application Support" / "NaiwaWardrobe" / "Live"
 BUNDLE_ID = "app.naiwawardrobe.live"
+PLAYER_VERSION = 5
 MAX_SIDE = 2048
 MAX_FRAME_COUNT = 32
 MAX_DOCUMENT = 64 * 1024 * 1024
@@ -67,7 +68,7 @@ def outfit(image, name, supplied_frames, static):
     return revision, len(frames), plistlib.dumps(doc, fmt=plistlib.FMT_BINARY, sort_keys=False)
 
 
-def atomic_write(dest, data):
+def atomic_write(dest, data, *, replace=True):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(prefix=".naiwa-stage-", dir=dest.parent, delete=False) as f:
         stage = Path(f.name)
@@ -79,9 +80,79 @@ def atomic_write(dest, data):
             stage.unlink(missing_ok=True)
             raise
     try:
-        os.replace(stage, dest)
+        if replace:
+            os.replace(stage, dest)
+        else:
+            try:
+                os.link(stage, dest)
+            except FileExistsError:
+                return False
+        return True
     finally:
         stage.unlink(missing_ok=True)
+
+
+def collection_paths(root, name, revision):
+    clean = "".join("_" if ord(c) < 32 or ord(c) == 127 or c in "/\\:" else c for c in name)
+    clean = clean.strip(" .").encode("utf-8")[:120].decode("utf-8", errors="ignore").strip(" .") or "奶蛙"
+    folder = root / "Outfits"
+    return folder / f"{clean}.naiwa", folder / f"{clean}-{revision}.naiwa"
+
+
+def same_contents(path, data):
+    try:
+        with path.open("rb") as f:
+            return os.fstat(f.fileno()).st_size == len(data) and f.read(len(data) + 1) == data
+    except FileNotFoundError:
+        return False
+
+
+def collect(paths, data):
+    for path in paths:
+        if not path.exists() and atomic_write(path, data, replace=False):
+            return path
+        # Finder may have saved this outfit while the CLI was preparing it.
+        if same_contents(path, data):
+            return path
+    raise ValueError(f"A different outfit already uses this revision: {paths[-1].name}")
+
+
+def preserve_previous(current):
+    # Older players kept only current.naiwa. Migrate a valid document before it is replaced.
+    try:
+        with current.open("rb") as f:
+            data = f.read(MAX_DOCUMENT + 1)
+    except FileNotFoundError:
+        return
+    if len(data) > MAX_DOCUMENT or not data.startswith(b"bplist00"):
+        return
+    try:
+        doc = plistlib.loads(data)
+        if not isinstance(doc, dict) or doc.get("format") != "naiwa.outfit.v1":
+            return
+        name, revision, frames = doc["name"], doc["revision"], doc["frames"]
+        if not isinstance(name, str) or not isinstance(revision, str) or len(revision) != 32:
+            return
+        if any(c not in "0123456789abcdef" for c in revision):
+            return
+        if not isinstance(frames, list) or len(frames) == 1 or len(frames) > MAX_FRAME_COUNT:
+            return
+        paths = collection_paths(current.parent, name, revision)
+        if any(same_contents(p, data) for p in paths):
+            return
+        size = None
+        for sprite in [doc["idle"], *frames]:
+            if not isinstance(sprite, bytes):
+                return
+            with Image.open(io.BytesIO(sprite), formats=["PNG"]) as im:
+                if max(im.size) > MAX_SIDE or im.n_frames != 1 or (size and im.size != size):
+                    return
+                size = im.size
+                im.load()
+    except (ValueError, TypeError, KeyError, IndexError, plistlib.InvalidFileException,
+            OSError, SyntaxError, Image.DecompressionBombError):
+        return
+    collect(paths, data)
 
 
 @contextmanager
@@ -108,11 +179,19 @@ def wait_shown(root, revision, seconds):
         time.sleep(.08)
 
 
+def check_player(app):
+    if not (app / "Contents" / "MacOS" / "Naiwa").is_file():
+        raise ValueError(f"The installed viewer is incomplete: {app}")
+    with (app / "Contents" / "Info.plist").open("rb") as stream:
+        meta = plistlib.load(stream)
+    if meta.get("CFBundleIdentifier") != BUNDLE_ID or meta.get("CFBundleVersion") != str(PLAYER_VERSION):
+        raise ValueError(f"Expected wardrobe player v{PLAYER_VERSION}: {app}")
+
+
 def installed_player(root):
-    destination = root.parent / "Player-v4" / "Naiwa.app"
+    destination = root.parent / f"Player-v{PLAYER_VERSION}" / "Naiwa.app"
     if destination.exists():
-        if not (destination / "Contents" / "MacOS" / "Naiwa").is_file():
-            raise ValueError(f"The installed viewer is incomplete: {destination}")
+        check_player(destination)
         return destination
     archive = SCRIPTS / "viewer" / "naiwa-mac-app.zip"
     if not archive.is_file():
@@ -122,9 +201,7 @@ def installed_player(root):
         subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), tmp], check=True, capture_output=True)
         app = Path(tmp) / "Naiwa.app"
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(app)], check=True, capture_output=True)
-        with (app / "Contents" / "Info.plist").open("rb") as stream:
-            if plistlib.load(stream)["CFBundleIdentifier"] != BUNDLE_ID:
-                raise ValueError("Unexpected native viewer identifier")
+        check_player(app)
         app.rename(destination)
     return destination
 
@@ -133,12 +210,6 @@ def show(root, revision, app):
     info = wait_shown(root, revision, 1.3)
     if info:
         return info
-    if app is None and root == DEFAULT_ROOT:
-        result = subprocess.run(["/usr/bin/open", "-b", BUNDLE_ID], capture_output=True)
-        if result.returncode == 0:
-            info = wait_shown(root, revision, 4.0)
-            if info:
-                return info
     player = app or installed_player(root)
     result = subprocess.run(["/usr/bin/open", "-a", str(player), "--args", "--wardrobe-root", str(root)],
                             capture_output=True, text=True)
@@ -173,12 +244,17 @@ def main():
             root = args.root.expanduser().resolve()
             with writer_lock(root):
                 current = root / "current.naiwa"
+                preserve_previous(current)
+                saved = collect(collection_paths(root, args.name, revision), data)
                 atomic_write(current, data)
-                result.update(status="unconfirmed", outfit_file=str(current))
+                result.update(status="unconfirmed", outfit_file=str(current), collection_file=str(saved))
                 try:
                     report = show(root, revision, args.app.expanduser().resolve() if args.app else None)
                     if report:
                         result.update(status="visible", pid=report["pid"], window_number=report["window_number"])
+                        if report.get("player_version", 4) < PLAYER_VERSION:
+                            result["upgrade_note"] = "当前穿搭已显示。退出旧版奶蛙，再打开新版播放器，「打开穿搭…」即可进入衣橱文件夹。"
+                            result["new_player"] = str(installed_player(root))
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     result["error"] = str(exc)
         print(json.dumps(result, ensure_ascii=True))

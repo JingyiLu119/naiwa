@@ -106,7 +106,9 @@ def check_packaged_mac_wardrobe(skill, work):
 
     home = work / "Fresh wardrobe user"
     live = home / "Live"
-    installed = home / "Player-v4" / "Naiwa.app"
+    with ZipFile(skill / "scripts" / "viewer" / "naiwa-mac-app.zip") as player:
+        player_version = plistlib.loads(player.read("Naiwa.app/Contents/Info.plist"))["CFBundleVersion"]
+    installed = home / f"Player-v{player_version}" / "Naiwa.app"
     assert not home.exists()
     blue = ROOT / "examples" / "try-on.png"
     red = work / "Red shirt.png"

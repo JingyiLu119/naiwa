@@ -66,6 +66,19 @@ def snapshot(path, color):
     return document["revision"]
 
 
+def check_collection(root, expected):
+    """Every complete saved revision should appear exactly once, as a selectable file."""
+    actual = {}
+    for path in (root / "Outfits").glob("*.naiwa"):
+        data = path.read_bytes()
+        revision = plistlib.loads(data)["revision"]
+        assert revision not in actual, f"Duplicate outfit: {path}"
+        assert data == expected.get(revision), f"Unexpected or altered outfit: {path}"
+        actual[revision] = path
+    assert actual.keys() == expected.keys(), (actual, expected.keys())
+    return actual
+
+
 def app_files(app):
     state = {}
     for p in [app, *app.rglob("*")]:
@@ -103,9 +116,38 @@ def main():
     current = live / "current.naiwa"
     run_updater([*old, "--export", str(current)])
     first_revision = snapshot(current, green)
+    # A v4 user can already have a current outfit. Preserve it and collect the
+    # starter's outfits even when the user never opens those files individually.
+    starter = work / "Unpacked starter"
+    starter.mkdir()
+    starter_app = starter / "Naiwa.app"
+    subprocess.run(["/usr/bin/ditto", str(app), str(starter_app)], check=True)
+    bundled = starter_app / "Contents" / "Resources" / "Outfits"
+    bundled.mkdir(parents=True)
+    sample = bundled / "Naiwa-Initial.naiwa"
+    run_updater([*changed, "--export", str(sample)])
+    sample_revision = snapshot(sample, red)
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(starter_app)], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(starter_app)], check=True)
+    # A moved or translocated app may have no sibling documents at all.
+    bundled_live = work / "Embedded starter only"
+    bundled_proof = work / "starter.json"
+    subprocess.run(["/usr/bin/open", "-n", "-W", str(starter_app), "--args",
+                    "--wardrobe-root", str(bundled_live), "--smoke-proof", str(bundled_proof),
+                    "--quit-after-proof"], check=True, timeout=40)
+    assert wait_json(bundled_proof)["status"] == "visible"
+    assert snapshot(bundled_live / "current.naiwa", red) == sample_revision
+    check_collection(bundled_live, {sample_revision: sample.read_bytes()})
+    companion = starter / "Outfits"
+    companion.mkdir()
+    shutil.copyfile(sample, companion / "Same red shirt.naiwa")
+    initial = starter / "Naiwa-Initial.naiwa"
+    legacy = fixture(work / "Blue", (0, 0, 255, 255))
+    seed = run_updater([*legacy, "--export", str(initial)])["revision"]
+    expected = {first_revision: current.read_bytes(), sample_revision: sample.read_bytes(), seed: initial.read_bytes()}
     proof = work / "live.json"
     log = work / "viewer.log"
-    subprocess.run(["/usr/bin/open", "-n", "--stderr", str(log), str(app), "--args",
+    subprocess.run(["/usr/bin/open", "-n", "--stderr", str(log), str(starter_app), "--args",
                     "--wardrobe-root", str(live), "--smoke-wardrobe", str(proof),
                     "--quit-after-proof", "-AlwaysPlayBellyLaugh", "YES"], check=True)
     try:
@@ -113,7 +155,8 @@ def main():
         pid, window = ready["pid"], ready["window_number"]
         assert ready["status"] == "wardrobe_ready" and ready["revision"] == first_revision, ready
         assert native_pids() == {pid}, "Expected only the initial app"
-        update = run_updater([*changed, "--app", str(app), "--root", str(live)])
+        check_collection(live, expected)
+        update = run_updater([*changed, "--app", str(starter_app), "--root", str(live)])
         revision = snapshot(current, red)
         assert revision != first_revision and update["revision"] == revision, update
         assert update["status"] == "visible" and (update["pid"], update["window_number"]) == (pid, window), update
@@ -124,6 +167,10 @@ def main():
         assert (witness["revision"], witness["previous_revision"]) == (revision, first_revision), witness
         assert all(witness[key] is True for key in (
             "same_pid", "same_window", "same_position", "idle_changed", "hover_changed")), witness
+        assert witness["picker_visible"] is True, witness
+        assert Path(witness["picker_directory"]).samefile(live / "Outfits"), witness
+        expected[revision] = current.read_bytes()
+        check_collection(live, expected)
         assert witness["frame_count"] == 12 and witness["distinct_frames"] >= 2, witness
         assert native_pids() <= {pid}, "The live updater opened a second app"
         print("Live outfit switch:", witness, flush=True)
@@ -142,10 +189,11 @@ def main():
         assert script.read_bytes() == UPDATER.read_bytes()
         cold_home = work / "Fresh user data"
         cold = cold_home / "Live"
-        installed = cold_home / "Player-v4" / "Naiwa.app"
+        installed = cold_home / "Player-v5" / "Naiwa.app"
         assert not cold_home.exists()
         started = run_updater([*old, "--root", str(cold)], script)
         cold_revision = snapshot(cold / "current.naiwa", green)
+        cold_expected = {cold_revision: (cold / "current.naiwa").read_bytes()}
         assert started["status"] == "visible" and started["revision"] == cold_revision, started
         assert native_pids() == {started["pid"]}, "Cold launch did not leave exactly one native app"
         assert list(cold_home.rglob("Naiwa.app")) == [installed]
@@ -153,18 +201,30 @@ def main():
         installed_state = app_files(installed)
         again = run_updater([*changed, "--root", str(cold)], script)
         next_revision = snapshot(cold / "current.naiwa", red)
+        cold_expected[next_revision] = (cold / "current.naiwa").read_bytes()
+        saved = check_collection(cold, cold_expected)
         assert again["status"] == "visible" and again["revision"] == next_revision != cold_revision, again
         assert (again["pid"], again["window_number"]) == (started["pid"], started["window_number"]), again
         assert app_files(installed) == installed_state, "The second update rewrote or replaced the installed player"
         assert native_pids() == {started["pid"]}, "The second update spawned an extra native app"
         document = work / "Green shirt.naiwa"
         run_updater([*old, "--export", str(document)], script)
-        snapshot(document, green)
+        imported_revision = snapshot(document, green)
         subprocess.run(["/usr/bin/open", "-a", str(installed), str(document)], check=True)
-        ack = wait_json(cold / "shown.json", lambda a: a.get("revision") not in (None, next_revision))
+        ack = wait_json(cold / "shown.json", lambda a: a.get("revision") == imported_revision)
         imported = snapshot(cold / "current.naiwa", green)
         assert ack["revision"] == imported, ack
         assert (ack["pid"], ack["window_number"]) == (started["pid"], started["window_number"]), ack
+        cold_expected[imported] = document.read_bytes()
+        check_collection(cold, cold_expected)
+        # Reopen a file from inside the collection, then reimport an existing
+        # external file. Neither action should create another history entry.
+        for path, target in [(saved[next_revision], next_revision), (document, imported)]:
+            subprocess.run(["/usr/bin/open", "-a", str(installed), str(path)], check=True)
+            ack = wait_json(cold / "shown.json", lambda a: a.get("revision") == target)
+            assert (ack["pid"], ack["window_number"]) == (started["pid"], started["window_number"])
+            assert (cold / "current.naiwa").read_bytes() == cold_expected[target]
+            check_collection(cold, cold_expected)
         assert native_pids() == {started["pid"]}, "Opening an outfit document started a second native app"
         assert list(cold_home.rglob("Naiwa.app")) == [installed]
         assert app_files(installed) == installed_state and app_files(app) == originals

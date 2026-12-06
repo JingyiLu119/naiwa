@@ -112,6 +112,53 @@ static NSData *ReadOutfitBytes(NSURL *url, NSError **error) {
     return bytes;
 }
 
+static NSString *OutfitBasename(NSString *name) {
+    NSMutableCharacterSet *unsafe = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0, 32)];
+    [unsafe addCharactersInString:@"/:\\\x7f"];
+    NSString *clean = [[name componentsSeparatedByCharactersInSet:unsafe] componentsJoinedByString:@"_"];
+    NSCharacterSet *ends = [NSCharacterSet characterSetWithCharactersInString:@" ."];
+    clean = [clean stringByTrimmingCharactersInSet:ends];
+    NSData *utf8 = [clean dataUsingEncoding:NSUTF8StringEncoding];
+    if (utf8.length > 120) {
+        NSUInteger n = 120;
+        do { clean = [[NSString alloc] initWithBytes:utf8.bytes length:n-- encoding:NSUTF8StringEncoding]; } while (!clean);
+        clean = [clean stringByTrimmingCharactersInSet:ends];
+    }
+    return clean.length ? clean : @"奶蛙";
+}
+
+// Never expose a partial catalog item or overwrite another same-named outfit.
+// link() publishes a fully written file only if the destination is still free.
+static BOOL SaveToCollection(NSURL *folder, NaiwaOutfit *outfit, NSData *bytes, NSError **error) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+    NSString *base = OutfitBasename(outfit.name);
+    NSArray *names = @[base, [NSString stringWithFormat:@"%@-%@", base, outfit.revision]];
+    NSURL *stage = nil;
+    BOOL saved = NO;
+    for (NSString *name in names) {
+        NSURL *dest = [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"naiwa"]];
+        if (FileStamp(dest)) {
+            if ([ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
+            continue;
+        }
+        if (!stage) {
+            stage = [folder URLByAppendingPathComponent:[@".outfit-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+            if (![bytes writeToURL:stage options:NSDataWritingWithoutOverwriting error:error]) return NO;
+        }
+        if (link(stage.fileSystemRepresentation, dest.fileSystemRepresentation) == 0) { saved = YES; break; }
+        int code = errno;
+        if (code != EEXIST) {
+            if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
+            break;
+        }
+        if ([ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
+    }
+    if (stage) unlink(stage.fileSystemRepresentation);
+    if (!saved && error && !*error) *error = PackError(@"衣橱中已有同名同版本、内容不同的穿搭。");
+    return saved;
+}
+
 static NSImage *DocumentSprite(NSData *data) {
     if (![data isKindOfClass:NSData.class] || data.length < 8 ||
         memcmp(data.bytes, "\x89PNG\r\n\x1a\n", 8) != 0) return nil;
@@ -198,6 +245,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 @property NSUInteger priorEntries;
 @property (strong) NSMutableSet<NSData *> *probeImages;
 @property (strong) NSURL *wardrobe;
+@property (strong) NSURL *outfitsDirectory;
 @property (strong) NSURL *currentFile;
 @property (copy) NSString *activeRevision;
 @property (copy) NSString *activeStamp;
@@ -208,6 +256,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 @property BOOL secondary;
 @property BOOL wardrobeProof;
 @property BOOL provingSwitch;
+@property (copy) NSString *probedPickerDirectory;
 @property (strong) NSDictionary *readyProof;
 @property (strong) NSData *priorIdle;
 @property (strong) NSSet<NSData *> *priorSprites;
@@ -237,6 +286,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     NSFileManager *files = NSFileManager.defaultManager;
     if (![files createDirectoryAtURL:self.wardrobe withIntermediateDirectories:YES attributes:nil error:error]) return NO;
     self.currentFile = [self.wardrobe URLByAppendingPathComponent:@"current.naiwa"];
+    self.outfitsDirectory = [self.wardrobe URLByAppendingPathComponent:@"Outfits" isDirectory:YES];
     NSURL *lock = [self.wardrobe URLByAppendingPathComponent:@"viewer.lock"];
     self.lockFD = open(lock.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (self.lockFD >= 0) {
@@ -252,8 +302,17 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 
 - (BOOL)importOutfit:(NSURL *)url seed:(BOOL)seed error:(NSError **)error {
     NSData *bytes = ReadOutfitBytes(url, error);
-    if (!bytes || !DecodeOutfit(bytes, error)) return NO;
-    if (!seed) return [bytes writeToURL:self.currentFile options:NSDataWritingAtomic error:error];
+    NaiwaOutfit *incoming = bytes ? DecodeOutfit(bytes, error) : nil;
+    if (!incoming || !SaveToCollection(self.outfitsDirectory, incoming, bytes, error)) return NO;
+    if (!seed) {
+        // A Finder document can arrive before startWindow has migrated a v4 current outfit.
+        NSData *prior = ReadOutfitBytes(self.currentFile, nil);
+        if ([bytes isEqualToData:prior]) return YES;
+        NaiwaOutfit *previous = prior ? DecodeOutfit(prior, nil) : nil;
+        if (previous && !SaveToCollection(self.outfitsDirectory, previous, prior, error)) return NO;
+        return [bytes writeToURL:self.currentFile options:NSDataWritingAtomic error:error];
+    }
+    if (FileStamp(self.currentFile)) return YES;
     // Install the initial example only if no other publisher has won first use.
     NSURL *temp = [self.wardrobe URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     if (![bytes writeToURL:temp options:NSDataWritingWithoutOverwriting error:error]) return NO;
@@ -294,13 +353,33 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 - (void)chooseOutfit:(id)sender {
     NSOpenPanel *picker = NSOpenPanel.openPanel;
     picker.title = @"打开奶蛙穿搭";
-    picker.message = @"请选择 .naiwa 穿搭文件。首次启动可以选择解压文件夹中的 Naiwa-Initial.naiwa。";
+    picker.message = @"选择衣橱里的穿搭，或从其他文件夹选一件新衣服。";
     picker.prompt = @"穿上";
     picker.canChooseDirectories = NO;
     picker.allowsMultipleSelection = NO;
     picker.allowedFileTypes = @[@"naiwa"];
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:self.outfitsDirectory withIntermediateDirectories:YES attributes:nil error:&error]) {
+        [[NSAlert alertWithError:error] runModal]; return;
+    }
+    picker.directoryURL = self.outfitsDirectory;
     [NSApp activateIgnoringOtherApps:YES];
+    NSTimer *probe = nil;
+    if (self.wardrobeProof && self.provingSwitch) {
+        CFTimeInterval deadline = CACurrentMediaTime() + 5.0;
+        probe = [NSTimer timerWithTimeInterval:.15 repeats:YES block:^(NSTimer *timer) {
+            if (picker.isVisible && picker.directoryURL &&
+                [picker.directoryURL.URLByResolvingSymlinksInPath.path isEqual:self.outfitsDirectory.URLByResolvingSymlinksInPath.path]) {
+                self.probedPickerDirectory = picker.directoryURL.path;
+            }
+            if (self.probedPickerDirectory || CACurrentMediaTime() > deadline) {
+                [timer invalidate]; [picker cancel:nil];
+            }
+        }];
+        [NSRunLoop.mainRunLoop addTimer:probe forMode:NSModalPanelRunLoopMode];
+    }
     if ([picker runModal] == NSModalResponseOK) [self openOutfitFile:picker.URL];
+    [probe invalidate];
 }
 
 - (void)acknowledgeIfCurrent {
@@ -310,6 +389,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     [self.petView displayIfNeeded]; [self.panel displayIfNeeded]; [CATransaction flush];
     NSPoint origin = self.panel.frame.origin;
     NSDictionary *ack = @{@"revision":self.activeRevision, @"pid":@(getpid()), @"window_number":@(self.panel.windowNumber),
+                          @"player_version":@5,
                           @"x":@(origin.x), @"y":@(origin.y), @"frame_count":@(self.frames.count)};
     NSData *data = [NSJSONSerialization dataWithJSONObject:ack options:0 error:nil];
     NSURL *shown = [self.wardrobe URLByAppendingPathComponent:@"shown.json"];
@@ -352,6 +432,9 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
             NSError *err = nil;
             NSData *bytes = ReadOutfitBytes(url, &err);
             NaiwaOutfit *outfit = bytes ? DecodeOutfit(bytes, &err) : nil;
+            if (outfit && !SaveToCollection(self.outfitsDirectory, outfit, bytes, &err)) {
+                NSLog(@"无法将当前穿搭存入衣橱：%@", err.localizedDescription);
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.loading = NO;
                 if (![stamp isEqual:FileStamp(url)]) { [self checkWardrobe:nil]; return; }
@@ -406,13 +489,49 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     dispatch_async(dispatch_get_main_queue(), ^{ [self startWindow]; });
 }
 
-- (void)startWindow {
-    if (!FileStamp(self.currentFile)) {
-        NSURL *seed = [NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Naiwa-Initial.naiwa"];
-        if (FileStamp(seed)) [self importOutfit:seed seed:YES error:nil];
+- (void)loadStarterOutfits {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *parent = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
+    NSURL *embedded = [NSBundle.mainBundle URLForResource:@"Outfits" withExtension:nil];
+    // Embedded presets travel with a translocated app. Older portable packages
+    // kept their one initial document beside the app.
+    NSURL *companion = [parent URLByAppendingPathComponent:@"Outfits" isDirectory:YES];
+    NSMutableArray<NSURL *> *sources = [NSMutableArray array];
+    for (NSURL *folder in embedded ? @[embedded, companion] : @[companion]) {
+        NSArray *items = [files contentsOfDirectoryAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey]
+                             options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+        if (items) [sources addObjectsFromArray:items];
     }
+    NSURL *legacy = [parent URLByAppendingPathComponent:@"Naiwa-Initial.naiwa"];
+    if (FileStamp(legacy)) [sources addObject:legacy];
+    for (NSURL *file in sources) {
+        @autoreleasepool {
+            if (![file.pathExtension.lowercaseString isEqual:@"naiwa"]) continue;
+            NSDictionary *flags = [file resourceValuesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey] error:nil];
+            if (![flags[NSURLIsRegularFileKey] boolValue] || [flags[NSURLIsSymbolicLinkKey] boolValue]) continue;
+            NSError *error = nil;
+            if ([file.lastPathComponent isEqual:@"Naiwa-Initial.naiwa"]) {
+                if ([self importOutfit:file seed:YES error:&error]) continue;
+            } else {
+                NSData *bytes = ReadOutfitBytes(file, &error);
+                NaiwaOutfit *doc = bytes ? DecodeOutfit(bytes, &error) : nil;
+                if (doc && SaveToCollection(self.outfitsDirectory, doc, bytes, &error)) continue;
+            }
+            NSLog(@"无法读取初始穿搭 %@：%@", file.lastPathComponent, error.localizedDescription);
+        }
+    }
+}
+
+- (void)startWindow {
+    [self loadStarterOutfits];
     NSString *startStamp = FileStamp(self.currentFile);
-    NaiwaOutfit *now = startStamp ? DecodeOutfit(ReadOutfitBytes(self.currentFile, nil), nil) : nil;
+    NSData *data = startStamp ? ReadOutfitBytes(self.currentFile, nil) : nil;
+    NaiwaOutfit *now = data ? DecodeOutfit(data, nil) : nil;
+    if (now) {
+        NSError *error = nil;
+        if (!SaveToCollection(self.outfitsDirectory, now, data, &error))
+            NSLog(@"无法将上次穿搭存入衣橱：%@", error.localizedDescription);
+    }
     if (!now) {
         NSURL *url = [self outfitURL];
         if (url) {
@@ -656,6 +775,8 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
                 proof[@"same_pid"] = samePID ? @YES : @NO; proof[@"same_window"] = sameWindow ? @YES : @NO;
                 proof[@"same_position"] = sameFrame ? @YES : @NO; proof[@"idle_changed"] = newIdle ? @YES : @NO;
                 proof[@"hover_changed"] = freshFrames.count ? @YES : @NO;
+                proof[@"picker_visible"] = @YES;
+                proof[@"picker_directory"] = self.probedPickerDirectory;
                 proof[@"previous_revision"] = self.priorRevision; proof[@"revision"] = self.activeRevision;
                 proof[@"x"] = @(self.panel.frame.origin.x); proof[@"y"] = @(self.panel.frame.origin.y);
                 proof[@"status"] = @"wardrobe_verified";
@@ -769,6 +890,14 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
             return;
         }
         if (self.hoverProof) {
+            if (self.wardrobeProof) {
+                NSMenu *menu = self.petView.menu;
+                NSInteger action = [menu indexOfItemWithTarget:self andAction:@selector(chooseOutfit:)];
+                if (action >= 0) [menu performActionForItemAtIndex:action];
+                if (!self.probedPickerDirectory) {
+                    [self fail:@"The outfit menu did not present the collection directory."]; return;
+                }
+            }
             [self smokeHoverStage:0 proof:proof];
             return;
         }

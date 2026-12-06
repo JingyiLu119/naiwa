@@ -32,7 +32,7 @@
 
 **Mac** 用一个常驻的原生 App 显示奶蛙。本机 Codex 或 WorkBuddy 收到新的短袖照片后，Skill 会为衣服生成试穿图和捧腹笑动画，在原窗口里换装。第一次运行时会准备播放器，之后只更新穿搭。拖动过的奶蛙会留在原处。退出再打开会穿着上次的衣服。
 
-**在远程对话里**可以让助手返回一个 `.naiwa` 穿搭文件。打开它，或从奶蛙的右键菜单选择穿搭，正在运行的奶蛙就会换装。用过旧版奶蛙的朋友首次需要换成衣橱版 App。[下载 Mac 衣橱播放器](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip)
+**在远程对话里**可以让助手返回一个 `.naiwa` 穿搭文件。打开文件后，穿搭会存进这台 Mac 的衣橱。右键点奶蛙，选「打开穿搭…」，就能直接在衣橱文件夹里挑回以前的衣服。首次升级到 5.0 时，请先从奶蛙的右键菜单退出旧桌宠，再打开新版。[下载 Mac 衣橱播放器](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip)
 
 **Windows** 通过系统自带的 Windows PowerShell 和 WPF 在同一个透明窗口里更新试穿图。Windows 版可通过 `Start-Naiwa.cmd` 重新打开。
 
