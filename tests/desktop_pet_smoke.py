@@ -66,17 +66,43 @@ def verify(result, folder, platform, color, expected_status):
     return revision
 
 
-def recolor_public_shirt(source, output):
-    with Image.open(source) as photo:
-        pet = photo.convert("RGBA")
-    dots = pet.load()
-    # Recolor a blue fabric area well below the fixed face/eyes. Preserve all alpha.
-    for y in range(360, 510):
-        for x in range(100, 365):
-            red, green, blue, alpha = dots[x, y]
-            if blue > red + 40 and blue > green + 10:
-                dots[x, y] = (blue, green, red, alpha)
-    pet.save(output)
+def render_shirts(skill, work):
+    # Two separate conversations, each with a source photo and a fresh work folder.
+    # These are the measured landmarks of the public example shirt.
+    layout = {"source": {"panel": {
+        "top_left": [.30, .193], "neck_left": [.383, .160], "neck_dip": [.50, .233],
+        "neck_right": [.607, .160], "top_right": [.705, .191], "side_right": [.705, .402],
+        "hem_right": [.70, .828], "hem_center": [.50, .833], "hem_left": [.298, .835],
+        "side_left": [.30, .402]}, "sleeve": [[.11, .288], [.288, .193], [.29, .372], [.169, .433]]}}
+    portraits = []
+    for index in range(2):
+        task = work / f"Outfit conversation {index + 1}"
+        task.mkdir()
+        with Image.open(ROOT / "examples" / "blue-shirt.jpg") as photo:
+            shirt = photo.convert("RGB")
+            if index == 1:
+                r, g, b = shirt.split()
+                shirt = Image.merge("RGB", (b, g, r))
+            shirt.save(task / "garment.png")
+        (task / "landmarks.json").write_text(json.dumps(layout))
+        # Real renderer and packaged character, starting from the garment attachment.
+        subprocess.run([sys.executable, str(skill / "scripts" / "dress.py"), "--garment", "garment.png",
+                        "--layout", "landmarks.json", "--output", "try-on.png"], cwd=task,
+                       check=True, capture_output=True, text=True, timeout=90)
+        portraits.append(task / "try-on.png")
+    return portraits
+
+
+def check_gallery(gallery, pairs):
+    documents = set(gallery.glob("*.naiwa"))
+    pictures = set(gallery.glob("*.png"))
+    assert documents == {item[0] for item in pairs}, (documents, pairs)
+    assert pictures == {item[1] for item in pairs}, (pictures, pairs)
+    for document, picture, source, revision in pairs:
+        outfit = plistlib.loads(document.read_bytes())
+        assert outfit["format"] == "naiwa.outfit.v1" and outfit["revision"] == revision
+        assert picture.read_bytes() == outfit["idle"] == source.read_bytes()
+        assert len(outfit["frames"]) == 16
 
 
 def check_worn_outfit(live, source, response, red_shirt):
@@ -101,28 +127,49 @@ def check_worn_outfit(live, source, response, red_shirt):
         response["revision"], response["pid"], response["window_number"]), ack
 
 
-def check_packaged_mac_wardrobe(skill, work):
+def apply_garment(skill, task, profile):
+    if sys.platform == "darwin":
+        launcher = ["/bin/bash", str(skill / "scripts" / "runner-macos.sh")]
+        env = {**os.environ, "HOME": str(profile)}
+    else:
+        launcher = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", str(skill / "scripts" / "runner-windows.ps1")]
+        env = {**os.environ, "LOCALAPPDATA": str(profile)}
+    result = subprocess.run(
+        [*launcher, "dress.py", "--garment", "garment.png", "--layout", "landmarks.json", "--name", "My outfit"],
+        cwd=task, env=env, capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise RuntimeError(f"Packaged one-photo try-on failed: {result.stdout}\n{result.stderr}")
+    assert not (task / "Outfits").exists()
+    return json.loads(result.stdout)
+
+
+def check_packaged_mac_wardrobe(skill, work, portraits, player_version):
     from live_wardrobe_smoke import app_files, native_pids
 
-    home = work / "Fresh wardrobe user"
+    profile = work / "Fresh wardrobe user"
+    home = profile / "Library" / "Application Support" / "NaiwaWardrobe"
     live = home / "Live"
-    with ZipFile(skill / "scripts" / "viewer" / "naiwa-mac-app.zip") as player:
-        player_version = plistlib.loads(player.read("Naiwa.app/Contents/Info.plist"))["CFBundleVersion"]
     installed = home / f"Player-v{player_version}" / "Naiwa.app"
     assert not home.exists()
-    blue = ROOT / "examples" / "try-on.png"
-    red = work / "Red shirt.png"
-    recolor_public_shirt(blue, red)
+    pairs = []
     identity = previous = bundle = None
-    for source, warm in [(blue, False), (red, True)]:
-        result = subprocess.run(
-            ["/bin/bash", "scripts/runner-macos.sh", "wardrobe.py", "--image", str(source),
-             "--name", source.stem, "--root", str(live)],
-            cwd=skill, capture_output=True, text=True, timeout=120)
-        if result.returncode:
-            raise RuntimeError(f"Packaged wardrobe failed: {result.stdout}\n{result.stderr}")
-        response = json.loads(result.stdout)
+    for index, source in enumerate(portraits):
+        warm = bool(index)
+        if player_version >= 6:
+            response = apply_garment(skill, source.parent, profile)
+        else:
+            result = subprocess.run(
+                ["/bin/bash", str(skill / "scripts" / "runner-macos.sh"), "wardrobe.py", "--image", str(source),
+                 "--name", "My outfit", "--root", str(live)], cwd=source.parent,
+                capture_output=True, text=True, timeout=120)
+            if result.returncode:
+                raise RuntimeError(f"Packaged wardrobe failed: {result.stdout}\n{result.stderr}")
+            response = json.loads(result.stdout)
         check_worn_outfit(live, source, response, red_shirt=warm)
+        if player_version >= 6:
+            pairs.append((Path(response["collection_file"]), Path(response["preview_file"]), source, response["revision"]))
+            check_gallery(live / "Outfits", pairs)
         assert list(home.rglob("Naiwa.app")) == [installed]
         assert native_pids() == {response["pid"]}
         if warm:
@@ -135,6 +182,32 @@ def check_packaged_mac_wardrobe(skill, work):
             previous = response["revision"]
             bundle = app_files(installed)
         print("Packaged Mac wardrobe:", response, flush=True)
+
+
+def check_packaged_windows_wardrobe(skill, work, portraits):
+    # Set only this child's Windows profile path. Each invocation has a different cwd.
+    profile = work / "Friend local app data"
+    gallery = profile / "NaiwaWardrobe" / "Outfits"
+    pairs = []
+    for source in portraits:
+        response = apply_garment(skill, source.parent, profile)
+        assert response["status"] == "visible" and response["frame_count"] == 16, response
+        assert Path(response["directory"]).parent == gallery.parent
+        ack = Path(response["directory"]) / "shown.txt"
+        assert ack.read_text(encoding="utf-8-sig").strip() == response["revision"]
+        pairs.append((Path(response["collection_file"]), Path(response["preview_file"]), source, response["revision"]))
+        check_gallery(gallery, pairs)
+        print("Packaged Windows wardrobe:", response, flush=True)
+
+    # Sharing the same installed Skill with a fresh account must start a private closet.
+    other_profile = work / "Another friend"
+    source = portraits[0]
+    response = apply_garment(skill, source.parent, other_profile)
+    other_gallery = other_profile / "NaiwaWardrobe" / "Outfits"
+    assert response["status"] == "visible" and response["revision"] not in {item[3] for item in pairs}
+    check_gallery(other_gallery, [(Path(response["collection_file"]), Path(response["preview_file"]),
+                                  source, response["revision"])])
+    check_gallery(gallery, pairs)
 
 
 def main():
@@ -160,6 +233,7 @@ def main():
     first = run_cli(skill, source, output, platform, export_only=True)
     first_revision = verify(first, folder, platform, blue, "exported")
     assert not (folder / "shown.txt").exists(), "Plain export reported a shown revision"
+    assert not (output / "Outfits").exists(), "Portable export wrote to a live wardrobe"
     if options.export_only:
         print(f"Export succeeded on {platform}")
         return
@@ -172,8 +246,12 @@ def main():
     updated_revision = verify(changed, folder, platform, orange, "visible")
     assert updated_revision != visible_revision, "Second launch reused the previous visible acknowledgment"
     print(f"{platform}: initial display and outfit switch both acknowledged")
+    with ZipFile(skill / "scripts" / "viewer" / "naiwa-mac-app.zip") as player:
+        version = int(plistlib.loads(player.read("Naiwa.app/Contents/Info.plist"))["CFBundleVersion"])
     if sys.platform == "darwin":
-        check_packaged_mac_wardrobe(skill, work)
+        check_packaged_mac_wardrobe(skill, work, render_shirts(skill, work), version)
+    elif sys.platform == "win32" and version >= 6:
+        check_packaged_windows_wardrobe(skill, work, render_shirts(skill, work))
 
 
 if __name__ == "__main__":

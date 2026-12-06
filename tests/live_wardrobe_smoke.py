@@ -176,7 +176,7 @@ def main():
         assert (witness["revision"], witness["previous_revision"]) == (revision, first_revision), witness
         assert all(witness[key] is True for key in (
             "same_pid", "same_window", "same_position", "idle_changed", "hover_changed")), witness
-        assert witness["picker_visible"] is True, witness
+        assert witness["picker_visible"] is True and witness["picker_can_wear_png"] is True, witness
         assert Path(witness["picker_directory"]).samefile(live / "Outfits"), witness
         expected[revision] = current.read_bytes()
         check_collection(live, expected)

@@ -15,6 +15,9 @@ import uuid
 
 from PIL import Image, ImageOps
 
+import wardrobe
+from laugh_frames import UnsupportedPose
+
 VIEWERS = Path(__file__).resolve().parent / "viewer"
 PACKAGE = "Naiwa-Desktop-Pet"
 MARKER = ".naiwa-desktop-v1"
@@ -116,6 +119,23 @@ def prepare_sprite(path):
     return stream.getvalue()
 
 
+def windows_outfit(image, name, supplied_frames):
+    with tempfile.TemporaryDirectory(prefix="naiwa-windows-") as tmp:
+        with Image.open(image) as source:
+            if max(source.size) > wardrobe.MAX_SIDE or source.getexif().get(274, 1) != 1:
+                # The standalone viewer also accepts large and rotated custom sprites.
+                scaled = ImageOps.exif_transpose(source).convert("RGBA")
+                scaled.thumbnail((wardrobe.MAX_SIDE, wardrobe.MAX_SIDE), Image.Resampling.LANCZOS)
+                image = Path(tmp) / "outfit.png"
+                scaled.save(image)
+        try:
+            return wardrobe.outfit(image, name, supplied_frames, static=False)
+        except UnsupportedPose:
+            # The fixed character has matching laugh animation. Existing custom
+            # portraits remain wearable as still images unless frames were supplied.
+            return wardrobe.outfit(image, name, None, static=True)
+
+
 def make_launcher(directory, target, photo, revision):
     if target == "windows":
         write_file(directory / "windows-pet.ps1", (VIEWERS / "windows-pet.ps1").read_bytes())
@@ -179,7 +199,10 @@ def start_viewer(directory, target, launcher):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", required=True, type=Path, help="Transparent dressed PNG.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--image", type=Path, help="Transparent dressed PNG.")
+    source.add_argument("--wear", type=Path, help="Apply an existing .naiwa outfit on Windows.")
+    parser.add_argument("--frames", type=Path, help="Existing Windows outfit animation directory for a custom portrait.")
     parser.add_argument("--name", default="奶蛙", help="Name for this outfit.")
     parser.add_argument("--platform", choices=("macos", "windows"), default=local_platform())
     parser.add_argument("--output-root", type=Path, help="Parent folder for the standalone pet.")
@@ -189,22 +212,45 @@ def main():
         parser.error("Launch on a local macOS or Windows desktop, or export with --platform and --no-launch.")
     if args.no_launch and args.platform != local_platform() and args.output_root is None:
         parser.error("Specify --output-root when exporting for another operating system.")
+    if (args.wear or args.frames) and (args.platform != "windows" or args.no_launch):
+        parser.error("--wear and --frames are available when applying an outfit on Windows")
+    if args.wear and args.frames:
+        parser.error("A .naiwa outfit already contains its animation")
     parent = (args.output_root or app_data(args.platform)).expanduser().resolve()
     directory = parent / PACKAGE
     try:
-        photo = prepare_sprite(args.image)
+        gallery = args.platform == "windows" and not args.no_launch
+        if args.wear:
+            data, doc = wardrobe.read_outfit(args.wear)
+            name, source_revision, idle = doc["name"], doc["revision"], doc["idle"]
+            frame_count = len(doc["frames"])
+            photo = prepare_sprite(io.BytesIO(idle))
+            # An explicit rewear should also clear a manually selected WPF preview.
+            revision = uuid.uuid4().hex
+        else:
+            name = args.name
+            photo = prepare_sprite(args.image)
+            if gallery:
+                source_revision, frame_count, data, idle = windows_outfit(args.image, name, args.frames)
+                revision = source_revision
+            else:
+                revision = uuid.uuid4().hex
         with folder_lock(parent):
             marker = directory / MARKER
             directory.mkdir(exist_ok=True)
             if not marker.is_file() and any(directory.iterdir()):
                 raise ValueError(f"Destination contains unrelated files: {directory}. Choose another output root.")
             write_file(marker, b"Naiwa desktop pet\n")
-            revision = uuid.uuid4().hex
+            if gallery:
+                saved, preview = wardrobe.collect(wardrobe.collection_paths(parent, name, source_revision), data, idle)
             launcher = make_launcher(directory, args.platform, photo, revision)
             write_file(directory / "pet.png", photo)
             write_file(directory / "revision.txt", revision.encode("ascii"))
-            result = {"status": "exported", "platform": args.platform, "outfit": args.name,
+            result = {"status": "exported", "platform": args.platform, "outfit": name,
                       "directory": str(directory), "launcher": str(launcher), "revision": revision}
+            if gallery:
+                result.update(collection_file=str(saved), preview_file=str(preview),
+                              outfit_revision=source_revision, frame_count=frame_count)
             if not args.no_launch:
                 try:
                     child = None

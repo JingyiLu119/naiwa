@@ -4,6 +4,9 @@
 import argparse
 import json
 import math
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
@@ -237,18 +240,21 @@ def main():
     parser.add_argument("--garment", required=True, type=Path, help="Front-view T-shirt photo")
     parser.add_argument("--layout", required=True, type=Path,
                         help="Garment landmarks JSON with a source field; use a full layout with --pet")
-    parser.add_argument("--output", required=True, type=Path, help="Destination for the dressed PNG")
+    parser.add_argument("--output", type=Path, help="Export only the dressed PNG at this path")
+    parser.add_argument("--name", default="奶蛙·新衣", help="Name shown in the user's wardrobe")
     parser.add_argument("--pet", type=Path, help="Optional custom side-profile pet; defaults to the bundled character")
     parser.add_argument("--max-side", type=int, default=1024, help="Longest output edge in pixels (default 1024)")
     args = parser.parse_args()
     try:
         if not 64 <= args.max_side <= 2048:
             raise ValueError("--max-side must be between 64 and 2048")
-        if args.output.suffix.lower() != ".png":
+        if not args.output and sys.platform not in ("darwin", "win32"):
+            raise ValueError("Local try-on supports macOS or Windows. Use --output for an image-only export.")
+        if args.output and args.output.suffix.lower() != ".png":
             raise ValueError("--output must be a PNG path")
         pet_path = args.pet if args.pet is not None else BUNDLED_PET
         sources = (pet_path, args.garment, args.layout, BUNDLED_PET, BUNDLED_LAYOUT)
-        if args.output.resolve() in {path.resolve() for path in sources}:
+        if args.output and args.output.resolve() in {path.resolve() for path in sources}:
             raise ValueError("Choose an output path distinct from the source files")
         layout = json.loads(args.layout.read_text(encoding="utf-8"))
         if args.pet is None:
@@ -259,11 +265,24 @@ def main():
                 raise ValueError("Bundled character layout must be a JSON object")
             layout = {**preset, "source": layout["source"]}
         result = dress(pet_path, args.garment, layout, args.max_side)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        result.save(args.output, format="PNG")
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            result.save(args.output, format="PNG")
+            print(args.output)
+            return
+
+        # The two platform publishers store full outfits in the current user's
+        # wardrobe before starting or refreshing the desktop viewer.
+        with tempfile.TemporaryDirectory(prefix="naiwa-fitting-") as work:
+            fitted = Path(work) / "fitted.png"
+            result.save(fitted, format="PNG")
+            publisher = "wardrobe.py" if sys.platform == "darwin" else "desktop_pet.py"
+            cmd = [sys.executable, str(Path(__file__).with_name(publisher)), "--image", str(fitted), "--name", args.name]
+            if sys.platform == "darwin" and (args.pet or result.size != (518, 846)):
+                cmd.append("--static")
+            raise SystemExit(subprocess.run(cmd).returncode)
     except (ValueError, OSError, KeyError, TypeError, Image.DecompressionBombError) as exc:
         parser.exit(2, f"Could not dress pet: {exc}\n")
-    print(args.output)
 
 
 if __name__ == "__main__":

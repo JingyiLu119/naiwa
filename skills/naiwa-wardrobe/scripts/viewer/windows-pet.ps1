@@ -1,5 +1,5 @@
 # A local, standalone WPF viewer. Run with Windows PowerShell 5.1 in STA mode.
-param([string] $ImagePath)
+param([string] $ImagePath, [string] $WearPreview)
 $ErrorActionPreference = 'Stop'
 $diagFolder = $PSScriptRoot
 $phase = 'starting'
@@ -34,21 +34,98 @@ function Read-PetRevision {
     }
 }
 
-function Read-PetSnapshot {
-    $before = Read-PetRevision
-    $stream = Open-PetFile $imageFile.FullName
+function Read-GalleryChoice {
+    $base = Read-PetRevision
+    $default = [PSCustomObject]@{ Token = $base; Path = $imageFile.FullName }
+    if (-not [IO.File]::Exists($choicePath)) { return $default }
     try {
-        $bitmap = [System.Windows.Media.Imaging.BitmapImage]::new()
-        $bitmap.BeginInit()
-        $bitmap.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
-        $bitmap.StreamSource = $stream
-        $bitmap.EndInit()
+        $stream = Open-PetFile $choicePath
+        try {
+            if ($stream.Length -gt 16384) { return $default }
+            $reader = [IO.StreamReader]::new($stream)
+            try { $choice = ConvertFrom-Json -InputObject ($reader.ReadToEnd()) } finally { $reader.Dispose() }
+        } finally { $stream.Dispose() }
+        # A fresh CLI request always takes precedence over the previous menu choice.
+        if ($choice.Base -cne $base -or $choice.Token -cnotmatch '^[a-f0-9]{32}$') { return $default }
+        $fileName = [string]$choice.File
+        if ([IO.Path]::GetFileName($fileName) -cne $fileName -or [IO.Path]::GetExtension($fileName) -ine '.png') { return $default }
+        $path = [IO.Path]::Combine($galleryFolder, $fileName)
+        if (-not [IO.File]::Exists($path)) { return $default }
+        return [PSCustomObject]@{ Token = $choice.Token; Path = $path }
+    } catch { return $default }
+}
+
+function Read-PetBitmap([string] $Path, [bool] $Trim = $false) {
+    $stream = Open-PetFile $Path
+    try {
+        $decoder = [System.Windows.Media.Imaging.PngBitmapDecoder]::new($stream,
+            [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
+            [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+        $bitmap = $decoder.Frames[0]
+        if ($Trim) {
+            # Stored portraits retain the full transparent canvas. Match the CLI's tight
+            # framing so rewearing an item keeps its visible size and foot position.
+            $w = $bitmap.PixelWidth
+            $h = $bitmap.PixelHeight
+            if ($w -gt 2048 -or $h -gt 2048) { throw 'This portrait exceeds the wardrobe image size limit.' }
+            $pixels = [int[]]::new($w * $h)
+            $format = [System.Windows.Media.PixelFormats]::Pbgra32
+            $surface = [System.Windows.Media.Imaging.FormatConvertedBitmap]::new($bitmap, $format, $null, 0)
+            $surface.CopyPixels($pixels, $w * 4, 0)
+            $left = $w
+            $right = -1
+            $top = $h
+            $bottom = -1
+            for ($y = 0; $y -lt $h; $y++) {
+                $row = $y * $w
+                $x = 0
+                while ($x -lt $w -and $pixels[$row + $x] -eq 0) { $x++ }
+                if ($x -eq $w) { continue }
+                $left = [Math]::Min($left, $x)
+                $x = $w - 1
+                while ($pixels[$row + $x] -eq 0) { $x-- }
+                $right = [Math]::Max($right, $x)
+                $top = [Math]::Min($top, $y)
+                $bottom = $y
+            }
+            if ($right -lt 0) { throw 'The selected outfit is completely transparent.' }
+            $rect = [System.Windows.Int32Rect]::new($left, $top, $right - $left + 1, $bottom - $top + 1)
+            $bitmap = [System.Windows.Media.Imaging.CroppedBitmap]::new($bitmap, $rect)
+        }
         $bitmap.Freeze()
-    } finally {
-        $stream.Dispose()
+        return $bitmap
+    } finally { $stream.Dispose() }
+}
+
+function Read-PetSnapshot {
+    $before = Read-GalleryChoice
+    $bitmap = Read-PetBitmap $before.Path ($before.Path -ine $imageFile.FullName)
+    if ($before.Token -cne (Read-GalleryChoice).Token) { return $null }
+    return [PSCustomObject]@{ Token = $before.Token; Bitmap = $bitmap }
+}
+
+function Set-GalleryChoice([string] $Path) {
+    $path = [IO.Path]::GetFullPath($Path)
+    if ([IO.Path]::GetDirectoryName($path) -ine $galleryFolder -or [IO.Path]::GetExtension($path) -ine '.png') {
+        throw 'Choose a PNG from the Naiwa outfit folder.'
     }
-    if ($before -ne (Read-PetRevision)) { return $null }
-    return [PSCustomObject]@{ Token = $before; Bitmap = $bitmap }
+    # Decode before committing; canceling or selecting a damaged image keeps the previous pet.
+    $null = Read-PetBitmap $path $true
+    $choice = [ordered]@{ Base = (Read-PetRevision); Token = [Guid]::NewGuid().ToString('N'); File = [IO.Path]::GetFileName($path) }
+    $temp = [IO.Path]::Combine($folder, ".gallery-$($choice.Token).tmp")
+    try {
+        [IO.File]::WriteAllText($temp, (ConvertTo-Json -Compress -InputObject $choice), [Text.UTF8Encoding]::new($false))
+        # File.Move lacks the overwrite overload in the .NET version bundled with PowerShell 5.
+        if (-not [IO.File]::Exists($choicePath)) {
+            try { [IO.File]::Move($temp, $choicePath) } catch [IO.IOException] {
+                if (-not [IO.File]::Exists($choicePath)) { throw }
+            }
+        }
+        if ([IO.File]::Exists($temp)) {
+            [IO.File]::Replace($temp, $choicePath, [System.Management.Automation.Language.NullString]::Value)
+        }
+    } finally { [IO.File]::Delete($temp) }
+    return $choice.Token
 }
 
 function Set-PetSnapshot($snapshot) {
@@ -80,6 +157,13 @@ try {
     $folder = $imageFile.Directory.FullName
     $revisionPath = [IO.Path]::Combine($folder, 'revision.txt')
     $shownPath = [IO.Path]::Combine($folder, 'shown.txt')
+    $galleryFolder = [IO.Path]::Combine([IO.Directory]::GetParent($folder).FullName, 'Outfits')
+    $choicePath = [IO.Path]::Combine($folder, 'gallery-choice.json')
+    if ($WearPreview) {
+        Add-Type -AssemblyName PresentationCore
+        [Console]::WriteLine((Set-GalleryChoice $WearPreview))
+        return
+    }
     $hash = [Security.Cryptography.SHA256]::Create()
     try {
         $key = [Text.Encoding]::UTF8.GetBytes($folder.ToUpperInvariant())
@@ -115,7 +199,11 @@ try {
         Background="Transparent" ResizeMode="NoResize" Topmost="True"
         ShowInTaskbar="False" ShowActivated="False" WindowStartupLocation="Manual">
     <Window.ContextMenu>
-        <ContextMenu><MenuItem Header="&#x9000;&#x51FA; / Quit"/></ContextMenu>
+        <ContextMenu>
+            <MenuItem Header="&#x6253;&#x5F00;&#x7A7F;&#x642D;&#x2026;"/>
+            <Separator/>
+            <MenuItem Header="&#x9000;&#x51FA; / Quit"/>
+        </ContextMenu>
     </Window.ContextMenu>
     <Grid>
         <Image Name="PetImage" HorizontalAlignment="Center" VerticalAlignment="Bottom"
@@ -187,12 +275,26 @@ try {
             $lift.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $hop)
         }
     })
-    $window.ContextMenu.Items[0].Add_Click({ $window.Close() })
+    $window.ContextMenu.Items[0].Add_Click({
+        try {
+            [void][IO.Directory]::CreateDirectory($galleryFolder)
+            $picker = [Microsoft.Win32.OpenFileDialog]::new()
+            $picker.InitialDirectory = $galleryFolder
+            $picker.Title = $window.ContextMenu.Items[0].Header
+            $picker.Filter = 'PNG (*.png)|*.png'
+            if ($picker.ShowDialog($window)) {
+                [void](Set-GalleryChoice $picker.FileName)
+            }
+        } catch {
+            [void][System.Windows.MessageBox]::Show($window, $_.Exception.Message, 'Naiwa')
+        }
+    })
+    $window.ContextMenu.Items[2].Add_Click({ $window.Close() })
     $timer = [System.Windows.Threading.DispatcherTimer]::new([System.Windows.Threading.DispatcherPriority]::Background)
     $timer.Interval = [TimeSpan]::FromMilliseconds(600)
     $timer.Add_Tick({
         try {
-            if ((Read-PetRevision) -ne $state.Token) {
+            if ((Read-GalleryChoice).Token -cne $state.Token) {
                 $next = Read-PetSnapshot
                 if ($null -ne $next) {
                     Set-PetSnapshot $next

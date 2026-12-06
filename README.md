@@ -30,10 +30,10 @@
 
 ## 自动换装
 
-**Mac** 用一个常驻的原生 App 显示奶蛙。本机 Codex 或 WorkBuddy 收到新的短袖照片后，Skill 会为衣服生成试穿图和捧腹笑动画，在原窗口里换装，同时将完整的穿搭文件和透明 PNG 存进衣橱。第一次运行时会准备播放器，之后只更新穿搭。拖动过的奶蛙会留在原处。退出再打开会穿着上次的衣服。
+**Mac** 用一个常驻的原生 App 显示奶蛙。本机 Codex 或 WorkBuddy 收到新的短袖照片后，Skill 会为衣服生成试穿图和捧腹笑动画，在原窗口里换装，同时将完整的穿搭文件和透明 PNG 存进衣橱。衣橱属于当前系统账户。Mac 的文件夹在 `~/Library/Application Support/NaiwaWardrobe/Live/Outfits`。第一次运行时会准备播放器。拖动过的奶蛙会留在原处。退出再打开会穿着上次的衣服。
 
 **在远程对话里**可以让助手返回一个 `.naiwa` 穿搭文件。打开文件后，穿搭会存进这台 Mac 的衣橱。右键点奶蛙，选「打开穿搭…」，就能在衣橱文件夹中选择以前的奶蛙形象再穿一次。首次升级到 6.0 时，请先从奶蛙的右键菜单退出旧桌宠，再打开新版。[下载 Mac 衣橱播放器](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip)
 
-**Windows** 通过系统自带的 Windows PowerShell 和 WPF 在同一个透明窗口里更新试穿图。Windows 版可通过 `Start-Naiwa.cmd` 重新打开。
+**Windows** 换装时会将整套 `.naiwa` 和透明 PNG 自动存入当前 Windows 账户的 `%LOCALAPPDATA%\NaiwaWardrobe\Outfits`，并通过系统自带的 Windows PowerShell 和 WPF 在同一个窗口里更新试穿图。Windows 版可通过 `Start-Naiwa.cmd` 重新打开。
 
 衣服在本机 CPU 上处理，识图使用助手自身的额度。首次若缺少 Python 或 Pillow，Skill 会在用户缓存中准备依赖。整个过程无需生图 API Key。

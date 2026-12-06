@@ -6,7 +6,7 @@ import errno
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import plistlib
 import stat
 import subprocess
@@ -86,7 +86,11 @@ def atomic_write(dest, data, *, replace=True):
             os.replace(stage, dest)
         else:
             try:
-                os.link(stage, dest)
+                if os.name == "nt":
+                    # Windows rename publishes without replacing an existing destination.
+                    os.rename(stage, dest)
+                else:
+                    os.link(stage, dest)
             except FileExistsError:
                 return False
         return True
@@ -95,15 +99,24 @@ def atomic_write(dest, data, *, replace=True):
 
 
 def collection_paths(root, name, revision):
-    clean = "".join("_" if ord(c) < 32 or ord(c) == 127 or c in "/\\:" else c for c in name)
+    forbidden = '<>:"/\\|?*' if os.name == "nt" else "/\\:"
+    clean = "".join("_" if ord(c) < 32 or ord(c) == 127 or c in forbidden else c for c in name)
     clean = clean.strip(" .").encode("utf-8")[:120].decode("utf-8", errors="ignore").strip(" .") or "奶蛙"
+    if os.name == "nt":
+        reserved = os.path.isreserved(clean) if hasattr(os.path, "isreserved") else PureWindowsPath(clean).is_reserved()
+        if reserved:
+            clean = "_" + clean
     folder = root / "Outfits"
     return folder / f"{clean}.naiwa", folder / f"{clean}-{revision}.naiwa"
 
 
 def same_contents(path, data):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
     except OSError as exc:
         if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENXIO, errno.ENODEV):
             return False
@@ -142,45 +155,43 @@ def collect(paths, data, idle):
     return path, preview
 
 
-def preserve_previous(current):
-    # Older players kept only current.naiwa. Migrate a valid document before it is replaced.
-    try:
-        with current.open("rb") as f:
-            data = f.read(MAX_DOCUMENT + 1)
-    except FileNotFoundError:
-        return
+def read_outfit(path):
+    with path.open("rb") as f:
+        data = f.read(MAX_DOCUMENT + 1)
     if len(data) > MAX_DOCUMENT or not data.startswith(b"bplist00"):
-        return
+        raise ValueError("Choose a complete .naiwa outfit no larger than 64 MiB")
     try:
         doc = plistlib.loads(data)
         if not isinstance(doc, dict) or doc.get("format") != "naiwa.outfit.v1":
-            return
+            raise ValueError("Unsupported .naiwa format")
         name, revision, frames = doc["name"], doc["revision"], doc["frames"]
-        if not isinstance(name, str) or not isinstance(revision, str) or len(revision) != 32:
-            return
-        if any(c not in "0123456789abcdef" for c in revision):
-            return
+        if (not isinstance(name, str) or not isinstance(revision, str) or len(revision) != 32 or
+                any(c not in "0123456789abcdef" for c in revision)):
+            raise ValueError("Invalid outfit name or revision")
         if not isinstance(frames, list) or len(frames) == 1 or len(frames) > MAX_FRAME_COUNT:
-            return
-        paths = collection_paths(current.parent, name, revision)
-        idle = doc["idle"]
-        if not isinstance(idle, bytes):
-            return
-        if any(same_contents(p, data) and same_contents(p.with_suffix(".png"), idle) for p in paths):
-            return
+            raise ValueError("Invalid outfit animation sequence")
         size = None
-        for sprite in [idle, *frames]:
+        for sprite in [doc["idle"], *frames]:
             if not isinstance(sprite, bytes):
-                return
+                raise ValueError("Invalid outfit sprite")
             with Image.open(io.BytesIO(sprite), formats=["PNG"]) as im:
                 if max(im.size) > MAX_SIDE or im.n_frames != 1 or (size and im.size != size):
-                    return
+                    raise ValueError("The outfit contains oversized or inconsistent images")
                 size = im.size
                 im.load()
-    except (ValueError, TypeError, KeyError, IndexError, plistlib.InvalidFileException,
-            OSError, SyntaxError, Image.DecompressionBombError):
+    except (TypeError, KeyError, IndexError, OverflowError, plistlib.InvalidFileException,
+            OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("Cannot read the outfit") from exc
+    return data, doc
+
+
+def preserve_previous(current):
+    # Older players kept only current.naiwa. Migrate a valid document before it is replaced.
+    try:
+        data, doc = read_outfit(current)
+    except (FileNotFoundError, ValueError):
         return
-    collect(paths, data, idle)
+    collect(collection_paths(current.parent, doc["name"], doc["revision"]), data, doc["idle"])
 
 
 @contextmanager
