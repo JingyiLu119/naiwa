@@ -1,0 +1,56 @@
+name: Native Mac desktop pet
+on:
+  push:
+    paths:
+      - "tools/macos-pet/**"
+      - ".github/workflows/native-mac-pet.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  finder:
+    runs-on: macos-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build universal macOS bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/macos-pet/build.sh --external "$RUNNER_TEMP/naiwa-build"
+      - name: Check ZIP and launch through Launch Services
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/naiwa-build/Naiwa-Mac.zip"
+          dest="$RUNNER_TEMP/Naiwa Finder Test"
+          mkdir -p "$dest"
+          /usr/bin/ditto -x -k "$archive" "$dest"
+          app=$(find "$dest" -name 'Naiwa.app' -type d -print -quit)
+          test -n "$app"
+          cp examples/try-on.png "$(dirname "$app")/Naiwa-Outfit.png"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+          /usr/bin/lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Naiwa"
+          proof="$RUNNER_TEMP/naiwa-finder-proof.json"
+          /usr/bin/open -n "$app" --args --smoke-proof "$proof" --quit-after-proof
+          for n in {1..80}; do
+            if test -s "$proof"; then break; fi
+            sleep .25
+          done
+          test -s "$proof"
+          python3 - "$proof" <<'PYTHON'
+          import json, sys
+          with open(sys.argv[1]) as file:
+              window = json.load(file)
+          assert window["status"] == "visible" and window["windowserver_onscreen"]
+          assert window["background_alpha"] == 0 and not window["window_opaque"]
+          assert window["pixel_width"] > 0 and window["pixel_height"] > 0
+          print(window)
+          PYTHON
+          shasum -a 256 "$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Naiwa-Mac-native
+          path: ${{ runner.temp }}/naiwa-build/Naiwa-Mac.zip
+          if-no-files-found: error
+          retention-days: 3
