@@ -36,8 +36,8 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>Naiwa</string>
   <key>CFBundleDisplayName</key><string>奶蛙桌宠</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>5</string>
-  <key>CFBundleShortVersionString</key><string>5.0</string>
+  <key>CFBundleVersion</key><string>6</string>
+  <key>CFBundleShortVersionString</key><string>6.0</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>

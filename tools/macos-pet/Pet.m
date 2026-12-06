@@ -19,7 +19,7 @@
     NSArray *items = [drag.draggingPasteboard readObjectsForClasses:@[NSURL.class]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     NSURL *file = items.count == 1 ? items.firstObject : nil;
-    return [file.pathExtension.lowercaseString isEqual:@"naiwa"] ? file : nil;
+    return [@[@"naiwa", @"png"] containsObject:file.pathExtension.lowercaseString ?: @""] ? file : nil;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
     return [self droppedFile:drag] ? NSDragOperationCopy : NSDragOperationNone;
@@ -74,6 +74,7 @@ static NSArray<NSURL *> *FrameFiles(NSURL *outfit) {
 @property (copy) NSString *revision;
 @property (copy) NSString *name;
 @property (strong) NSImage *idle;
+@property (strong) NSData *portraitPNG;
 @property (copy) NSArray<NSImage *> *frames;
 @end
 @implementation NaiwaOutfit
@@ -93,8 +94,12 @@ static NSError *PackError(NSString *message) {
 }
 
 static NSData *ReadOutfitBytes(NSURL *url, NSError **error) {
-    NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:url error:error];
-    if (!file) return nil;
+    int fd = open(url.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        return nil;
+    }
+    NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
     struct stat st;
     const NSUInteger cap = 64 * 1024 * 1024;
     if (fstat(file.fileDescriptor, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 1 || st.st_size > cap) {
@@ -127,38 +132,80 @@ static NSString *OutfitBasename(NSString *name) {
     return clean.length ? clean : @"奶蛙";
 }
 
-// Never expose a partial catalog item or overwrite another same-named outfit.
-// link() publishes a fully written file only if the destination is still free.
-static BOOL SaveToCollection(NSURL *folder, NaiwaOutfit *outfit, NSData *bytes, NSError **error) {
-    NSFileManager *files = NSFileManager.defaultManager;
-    if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:error]) return NO;
-    NSString *base = OutfitBasename(outfit.name);
-    NSArray *names = @[base, [NSString stringWithFormat:@"%@-%@", base, outfit.revision]];
-    NSURL *stage = nil;
-    BOOL saved = NO;
-    for (NSString *name in names) {
-        NSURL *dest = [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"naiwa"]];
-        struct stat st;
-        if (lstat(dest.fileSystemRepresentation, &st) == 0) {
-            if (S_ISREG(st.st_mode) && [ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
-            continue;
+typedef NS_ENUM(NSInteger, FilePlacement) { FilePlaced, NameOccupied, WriteFailed };
+
+static BOOL RegularEntry(NSURL *url) {
+    struct stat st;
+    return lstat(url.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// Atomic no-replace publication is shared by documents and their PNG sidecars.
+static FilePlacement StoreFile(NSURL *dest, NSData *data, NSError **error) {
+    struct stat st;
+    if (lstat(dest.fileSystemRepresentation, &st) != 0) {
+        if (errno != ENOENT) {
+            if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+            return WriteFailed;
         }
-        if (!stage) {
-            stage = [folder URLByAppendingPathComponent:[@".outfit-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-            if (![bytes writeToURL:stage options:NSDataWritingWithoutOverwriting error:error]) return NO;
-        }
-        if (link(stage.fileSystemRepresentation, dest.fileSystemRepresentation) == 0) { saved = YES; break; }
+        NSURL *stage = [dest.URLByDeletingLastPathComponent
+            URLByAppendingPathComponent:[@".outfit-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+        if (![data writeToURL:stage options:NSDataWritingWithoutOverwriting error:error]) return WriteFailed;
+        int result = link(stage.fileSystemRepresentation, dest.fileSystemRepresentation);
         int code = errno;
+        unlink(stage.fileSystemRepresentation);
+        if (result == 0) return FilePlaced;
         if (code != EEXIST) {
             if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
-            break;
+            return WriteFailed;
         }
-        if (lstat(dest.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) &&
-            [ReadOutfitBytes(dest, nil) isEqualToData:bytes]) { saved = YES; break; }
+        if (lstat(dest.fileSystemRepresentation, &st) != 0) return NameOccupied;
     }
-    if (stage) unlink(stage.fileSystemRepresentation);
-    if (!saved && error && !*error) *error = PackError(@"衣橱中已有同名同版本、内容不同的穿搭。");
-    return saved;
+    if (!S_ISREG(st.st_mode) || (unsigned long long)st.st_size != data.length) return NameOccupied;
+    NSData *prior = ReadOutfitBytes(dest, error);
+    if (!prior) return WriteFailed;
+    return [prior isEqualToData:data] ? FilePlaced : NameOccupied;
+}
+
+static BOOL SavePortrait(NSURL *document, NSData *portrait, NSError **error) {
+    NSURL *name = document.URLByDeletingPathExtension;
+    for (NSUInteger i = 0; ; i++) {
+        if (i == 1) name = document;
+        if (i > 1) name = [document URLByAppendingPathExtension:[@(i-1) stringValue]];
+        FilePlacement saved = StoreFile([name URLByAppendingPathExtension:@"png"], portrait, error);
+        if (saved != NameOccupied) return saved == FilePlaced;
+    }
+}
+
+static BOOL SaveToCollection(NSURL *folder, NaiwaOutfit *outfit, NSData *bytes, NSError **error) {
+    if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+    NSString *base = OutfitBasename(outfit.name);
+    NSArray *names = @[base, [NSString stringWithFormat:@"%@-%@", base, outfit.revision]];
+    for (NSString *name in names) {
+        NSURL *dest = [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"naiwa"]];
+        FilePlacement saved = StoreFile(dest, bytes, error);
+        if (saved == FilePlaced) return SavePortrait(dest, outfit.portraitPNG, error);
+        if (saved == WriteFailed) return NO;
+    }
+    if (error) *error = PackError(@"衣橱中已有同名同版本、内容不同的穿搭。");
+    return NO;
+}
+
+static NSArray<NSURL *> *GalleryDocuments(NSURL *preview, NSURL *folder) {
+    if (![preview.pathExtension.lowercaseString isEqual:@"png"] || !RegularEntry(preview) ||
+        ![preview.URLByDeletingLastPathComponent.URLByResolvingSymlinksInPath.path
+          isEqual:folder.URLByResolvingSymlinksInPath.path]) return @[];
+    NSURL *stem = preview.URLByDeletingPathExtension;
+    NSMutableArray *matches = [NSMutableArray array];
+    NSURL *plain = [stem URLByAppendingPathExtension:@"naiwa"];
+    if (RegularEntry(plain)) [matches addObject:plain];
+    // On a collision, SavePortrait appends .png or .<number>.png to the full outfit filename.
+    NSString *suffix = stem.pathExtension;
+    if (suffix.length && [suffix rangeOfCharacterFromSet:
+        [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location == NSNotFound) {
+        stem = stem.URLByDeletingPathExtension;
+    }
+    if ([stem.pathExtension.lowercaseString isEqual:@"naiwa"] && RegularEntry(stem)) [matches addObject:stem];
+    return matches;
 }
 
 static NSImage *DocumentSprite(NSData *data) {
@@ -204,7 +251,8 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     NaiwaOutfit *outfit = [NaiwaOutfit new];
     outfit.revision = obj[@"revision"];
     outfit.name = obj[@"name"];
-    outfit.idle = DocumentSprite(obj[@"idle"]);
+    outfit.portraitPNG = obj[@"idle"];
+    outfit.idle = DocumentSprite(outfit.portraitPNG);
     if (!outfit.idle) {
         if (error) *error = PackError(@"穿搭主图不是可读取的 PNG。");
         return nil;
@@ -224,7 +272,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     return outfit;
 }
 
-@interface PetDelegate : NSObject <NSApplicationDelegate>
+@interface PetDelegate : NSObject <NSApplicationDelegate, NSOpenSavePanelDelegate>
 @property (strong) NSPanel *panel;
 @property (strong) PetImageView *petView;
 @property (copy) NSString *proofPath;
@@ -302,8 +350,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     return NO;
 }
 
-- (BOOL)importOutfit:(NSURL *)url seed:(BOOL)seed error:(NSError **)error {
-    NSData *bytes = ReadOutfitBytes(url, error);
+- (BOOL)importOutfitBytes:(NSData *)bytes seed:(BOOL)seed error:(NSError **)error {
     NaiwaOutfit *incoming = bytes ? DecodeOutfit(bytes, error) : nil;
     if (!incoming || !SaveToCollection(self.outfitsDirectory, incoming, bytes, error)) return NO;
     if (!seed) {
@@ -326,9 +373,28 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     return NO;
 }
 
+- (BOOL)importOutfit:(NSURL *)url seed:(BOOL)seed error:(NSError **)error {
+    NSData *bytes = ReadOutfitBytes(url, error);
+    return bytes && [self importOutfitBytes:bytes seed:seed error:error];
+}
+
+- (NSData *)outfitForPreview:(NSURL *)preview {
+    NSArray *documents = GalleryDocuments(preview, self.outfitsDirectory);
+    NSData *png = documents.count ? ReadOutfitBytes(preview, nil) : nil;
+    for (NSURL *doc in documents) {
+        NSData *bytes = ReadOutfitBytes(doc, nil);
+        id info = bytes ? [NSPropertyListSerialization propertyListWithData:bytes options:0 format:nil error:nil] : nil;
+        if ([info isKindOfClass:NSDictionary.class] && [png isEqual:info[@"idle"]]) return bytes;
+    }
+    return nil;
+}
+
 - (BOOL)openOutfitFile:(NSURL *)url {
     NSError *error = nil;
-    if ([self importOutfit:url seed:NO error:&error]) {
+    BOOL isPNG = [url.pathExtension.lowercaseString isEqual:@"png"];
+    NSData *bytes = isPNG ? [self outfitForPreview:url] : ReadOutfitBytes(url, &error);
+    if (isPNG && !bytes) error = PackError(@"请在衣橱中选择与穿搭配套的形象图，或打开 .naiwa 穿搭文件。");
+    if (bytes && [self importOutfitBytes:bytes seed:NO error:&error]) {
         if (self.panel && !self.secondary) [self checkWardrobe:nil];
         return YES;
     }
@@ -346,20 +412,27 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     for (NSString *path in names) {
         // AppKit may report shell arguments or NSUserDefaults values as files.
         // Only registered outfit documents can trigger an import or a modal alert.
-        if ([path.pathExtension.lowercaseString isEqual:@"naiwa"]) {
+        if ([path.pathExtension.lowercaseString isEqual:@"naiwa"] ||
+            ([path.pathExtension.lowercaseString isEqual:@"png"] && GalleryDocuments([NSURL fileURLWithPath:path], self.outfitsDirectory).count)) {
             ok = [self openOutfitFile:[NSURL fileURLWithPath:path]] && ok;
         }
     }
     [app replyToOpenOrPrint:ok ? NSApplicationDelegateReplySuccess : NSApplicationDelegateReplyFailure];
 }
+- (BOOL)panel:(id)sender shouldEnableURL:(NSURL *)url {
+    if (![url.pathExtension.lowercaseString isEqual:@"png"] || url.hasDirectoryPath) return YES;
+    return GalleryDocuments(url, self.outfitsDirectory).count != 0;
+}
+
 - (void)chooseOutfit:(id)sender {
     NSOpenPanel *picker = NSOpenPanel.openPanel;
     picker.title = @"打开奶蛙穿搭";
-    picker.message = @"选择衣橱里的穿搭，或从其他文件夹选一件新衣服。";
+    picker.message = @"选择奶蛙的形象图即可换装，也可以打开新的 .naiwa 文件。";
     picker.prompt = @"穿上";
     picker.canChooseDirectories = NO;
     picker.allowsMultipleSelection = NO;
-    picker.allowedFileTypes = @[@"naiwa"];
+    picker.allowedFileTypes = @[@"png", @"naiwa"];
+    picker.delegate = self;
     NSError *error = nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:self.outfitsDirectory withIntermediateDirectories:YES attributes:nil error:&error]) {
         [[NSAlert alertWithError:error] runModal]; return;
@@ -372,7 +445,15 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
         probe = [NSTimer timerWithTimeInterval:.15 repeats:YES block:^(NSTimer *timer) {
             if (picker.isVisible && picker.directoryURL &&
                 [picker.directoryURL.URLByResolvingSymlinksInPath.path isEqual:self.outfitsDirectory.URLByResolvingSymlinksInPath.path]) {
-                self.probedPickerDirectory = picker.directoryURL.path;
+                NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:picker.directoryURL
+                    includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+                for (NSURL *file in files) {
+                    if ([file.pathExtension.lowercaseString isEqual:@"png"] &&
+                        [self panel:picker shouldEnableURL:file] && [self outfitForPreview:file]) {
+                        self.probedPickerDirectory = picker.directoryURL.path;
+                        break;
+                    }
+                }
             }
             if (self.probedPickerDirectory || CACurrentMediaTime() > deadline) {
                 [timer invalidate]; [picker cancel:nil];
@@ -391,7 +472,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     [self.petView displayIfNeeded]; [self.panel displayIfNeeded]; [CATransaction flush];
     NSPoint origin = self.panel.frame.origin;
     NSDictionary *ack = @{@"revision":self.activeRevision, @"pid":@(getpid()), @"window_number":@(self.panel.windowNumber),
-                          @"player_version":@5,
+                          @"player_version":@6,
                           @"x":@(origin.x), @"y":@(origin.y), @"frame_count":@(self.frames.count)};
     NSData *data = [NSJSONSerialization dataWithJSONObject:ack options:0 error:nil];
     NSURL *shown = [self.wardrobe URLByAppendingPathComponent:@"shown.json"];
@@ -524,7 +605,31 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     }
 }
 
+- (void)backfillPortraits {
+    NSFileManager *fs = NSFileManager.defaultManager;
+    NSURL *marker = [self.wardrobe URLByAppendingPathComponent:@".portraits-v6"];
+    if (RegularEntry(marker)) return;
+    NSError *error = nil;
+    NSArray *files = [fs contentsOfDirectoryAtURL:self.outfitsDirectory includingPropertiesForKeys:nil
+                                          options:NSDirectoryEnumerationSkipsHiddenFiles error:&error];
+    if (!files && error.code != NSFileReadNoSuchFileError) return;
+    BOOL complete = YES;
+    for (NSURL *file in files) {
+        @autoreleasepool {
+            if (![file.pathExtension.lowercaseString isEqual:@"naiwa"] || !RegularEntry(file)) continue;
+            NSData *bytes = ReadOutfitBytes(file, nil);
+            NaiwaOutfit *doc = bytes ? DecodeOutfit(bytes, nil) : nil;
+            if (doc && !SavePortrait(file, doc.portraitPNG, &error)) {
+                NSLog(@"无法保存衣橱形象图：%@", error.localizedDescription);
+                complete = NO;
+            }
+        }
+    }
+    if (complete) [[NSData data] writeToURL:marker atomically:YES];
+}
+
 - (void)startWindow {
+    [self backfillPortraits];
     [self loadStarterOutfits];
     NSString *startStamp = FileStamp(self.currentFile);
     NSData *data = startStamp ? ReadOutfitBytes(self.currentFile, nil) : nil;
@@ -778,6 +883,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
                 proof[@"same_position"] = sameFrame ? @YES : @NO; proof[@"idle_changed"] = newIdle ? @YES : @NO;
                 proof[@"hover_changed"] = freshFrames.count ? @YES : @NO;
                 proof[@"picker_visible"] = @YES;
+                proof[@"picker_can_wear_png"] = @YES;
                 proof[@"picker_directory"] = self.probedPickerDirectory;
                 proof[@"previous_revision"] = self.priorRevision; proof[@"revision"] = self.activeRevision;
                 proof[@"x"] = @(self.panel.frame.origin.x); proof[@"y"] = @(self.panel.frame.origin.y);

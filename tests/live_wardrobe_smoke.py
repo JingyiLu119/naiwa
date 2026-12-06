@@ -74,6 +74,8 @@ def check_collection(root, expected):
         revision = plistlib.loads(data)["revision"]
         assert revision not in actual, f"Duplicate outfit: {path}"
         assert data == expected.get(revision), f"Unexpected or altered outfit: {path}"
+        preview = path.with_suffix(".png")
+        assert preview.read_bytes() == plistlib.loads(data)["idle"], f"Missing or altered portrait for {path}"
         actual[revision] = path
     assert actual.keys() == expected.keys(), (actual, expected.keys())
     return actual
@@ -145,6 +147,13 @@ def main():
     legacy = fixture(work / "Blue", (0, 0, 255, 255))
     seed = run_updater([*legacy, "--export", str(initial)])["revision"]
     expected = {first_revision: current.read_bytes(), sample_revision: sample.read_bytes(), seed: initial.read_bytes()}
+    # An archived v5 document that is neither bundled nor current gains a portrait on upgrade.
+    history = live / "Outfits"
+    history.mkdir()
+    older = fixture(work / "Older outfit", (30, 90, 190, 255))
+    prior = history / "My renamed outfit.naiwa"
+    prior_revision = run_updater([*older, "--export", str(prior)])["revision"]
+    expected[prior_revision] = prior.read_bytes()
     proof = work / "live.json"
     log = work / "viewer.log"
     subprocess.run(["/usr/bin/open", "-n", "--stderr", str(log), str(starter_app), "--args",
@@ -189,7 +198,7 @@ def main():
         assert script.read_bytes() == UPDATER.read_bytes()
         cold_home = work / "Fresh user data"
         cold = cold_home / "Live"
-        installed = cold_home / "Player-v5" / "Naiwa.app"
+        installed = cold_home / "Player-v6" / "Naiwa.app"
         assert not cold_home.exists()
         started = run_updater([*old, "--root", str(cold)], script)
         cold_revision = snapshot(cold / "current.naiwa", green)
@@ -203,6 +212,7 @@ def main():
         next_revision = snapshot(cold / "current.naiwa", red)
         cold_expected[next_revision] = (cold / "current.naiwa").read_bytes()
         saved = check_collection(cold, cold_expected)
+        assert Path(again["preview_file"]).read_bytes() == plistlib.loads(cold_expected[next_revision])["idle"]
         assert again["status"] == "visible" and again["revision"] == next_revision != cold_revision, again
         assert (again["pid"], again["window_number"]) == (started["pid"], started["window_number"]), again
         assert app_files(installed) == installed_state, "The second update rewrote or replaced the installed player"
@@ -219,7 +229,7 @@ def main():
         check_collection(cold, cold_expected)
         # Reopen a file from inside the collection, then reimport an existing
         # external file. Neither action should create another history entry.
-        for path, target in [(saved[next_revision], next_revision), (document, imported)]:
+        for path, target in [(saved[next_revision].with_suffix(".png"), next_revision), (document, imported)]:
             subprocess.run(["/usr/bin/open", "-a", str(installed), str(path)], check=True)
             ack = wait_json(cold / "shown.json", lambda a: a.get("revision") == target)
             assert (ack["pid"], ack["window_number"]) == (started["pid"], started["window_number"])

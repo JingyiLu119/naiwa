@@ -2,11 +2,13 @@
 """Update the current Mac desktop pet, or export just one portable .naiwa outfit."""
 import argparse
 from contextlib import contextmanager
+import errno
 import io
 import json
 import os
 from pathlib import Path
 import plistlib
+import stat
 import subprocess
 import sys
 import tempfile
@@ -18,7 +20,7 @@ from PIL import Image
 SCRIPTS = Path(__file__).resolve().parent
 DEFAULT_ROOT = Path.home() / "Library" / "Application Support" / "NaiwaWardrobe" / "Live"
 BUNDLE_ID = "app.naiwawardrobe.live"
-PLAYER_VERSION = 5
+PLAYER_VERSION = 6
 MAX_SIDE = 2048
 MAX_FRAME_COUNT = 32
 MAX_DOCUMENT = 64 * 1024 * 1024
@@ -65,7 +67,7 @@ def outfit(image, name, supplied_frames, static):
     if sum(map(len, frames)) + len(idle) > MAX_DOCUMENT - 8192:
         raise ValueError("The outfit is too large")
     doc = {"format": "naiwa.outfit.v1", "name": name, "revision": revision, "idle": idle, "frames": frames}
-    return revision, len(frames), plistlib.dumps(doc, fmt=plistlib.FMT_BINARY, sort_keys=False)
+    return revision, len(frames), plistlib.dumps(doc, fmt=plistlib.FMT_BINARY, sort_keys=False), idle
 
 
 def atomic_write(dest, data, *, replace=True):
@@ -101,20 +103,43 @@ def collection_paths(root, name, revision):
 
 def same_contents(path, data):
     try:
-        with path.open("rb") as f:
-            return os.fstat(f.fileno()).st_size == len(data) and f.read(len(data) + 1) == data
-    except FileNotFoundError:
-        return False
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENXIO, errno.ENODEV):
+            return False
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != len(data):
+            return False
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read(len(data) + 1) == data
+    finally:
+        os.close(fd)
 
 
-def collect(paths, data):
+def save_if_available(path, data):
+    if not os.path.lexists(path) and atomic_write(path, data, replace=False):
+        return True
+    return same_contents(path, data)
+
+
+def collect(paths, data, idle):
     for path in paths:
-        if not path.exists() and atomic_write(path, data, replace=False):
-            return path
-        # Finder may have saved this outfit while the CLI was preparing it.
-        if same_contents(path, data):
-            return path
-    raise ValueError(f"A different outfit already uses this revision: {paths[-1].name}")
+        if save_if_available(path, data):
+            break
+    else:
+        raise ValueError(f"A different outfit already uses this revision: {paths[-1].name}")
+
+    # Publish the exact PNG carried by the outfit. On retry a complete document
+    # may already exist even when its preview has not been written yet.
+    preview = path.with_suffix(".png")
+    suffix = 0
+    while not save_if_available(preview, idle):
+        name = f"{path.name}.png" if suffix == 0 else f"{path.name}.{suffix}.png"
+        preview = path.with_name(name)
+        suffix += 1
+    return path, preview
 
 
 def preserve_previous(current):
@@ -138,10 +163,13 @@ def preserve_previous(current):
         if not isinstance(frames, list) or len(frames) == 1 or len(frames) > MAX_FRAME_COUNT:
             return
         paths = collection_paths(current.parent, name, revision)
-        if any(same_contents(p, data) for p in paths):
+        idle = doc["idle"]
+        if not isinstance(idle, bytes):
+            return
+        if any(same_contents(p, data) and same_contents(p.with_suffix(".png"), idle) for p in paths):
             return
         size = None
-        for sprite in [doc["idle"], *frames]:
+        for sprite in [idle, *frames]:
             if not isinstance(sprite, bytes):
                 return
             with Image.open(io.BytesIO(sprite), formats=["PNG"]) as im:
@@ -152,7 +180,7 @@ def preserve_previous(current):
     except (ValueError, TypeError, KeyError, IndexError, plistlib.InvalidFileException,
             OSError, SyntaxError, Image.DecompressionBombError):
         return
-    collect(paths, data)
+    collect(paths, data, idle)
 
 
 @contextmanager
@@ -234,7 +262,7 @@ def main():
     if args.export and args.export.suffix.lower() != ".naiwa":
         parser.error("Use the .naiwa extension for a wearable outfit")
     try:
-        revision, count, data = outfit(args.image, args.name, args.frames, args.static)
+        revision, count, data, idle = outfit(args.image, args.name, args.frames, args.static)
         result = {"status": "exported", "name": args.name, "revision": revision, "frame_count": count}
         if args.export:
             dest = args.export.expanduser().resolve()
@@ -245,15 +273,16 @@ def main():
             with writer_lock(root):
                 current = root / "current.naiwa"
                 preserve_previous(current)
-                saved = collect(collection_paths(root, args.name, revision), data)
+                saved, preview = collect(collection_paths(root, args.name, revision), data, idle)
                 atomic_write(current, data)
-                result.update(status="unconfirmed", outfit_file=str(current), collection_file=str(saved))
+                result.update(status="unconfirmed", outfit_file=str(current), collection_file=str(saved),
+                              preview_file=str(preview))
                 try:
                     report = show(root, revision, args.app.expanduser().resolve() if args.app else None)
                     if report:
                         result.update(status="visible", pid=report["pid"], window_number=report["window_number"])
                         if report.get("player_version", 4) < PLAYER_VERSION:
-                            result["upgrade_note"] = "当前穿搭已显示。退出旧版奶蛙，再打开新版播放器，「打开穿搭…」即可进入衣橱文件夹。"
+                            result["upgrade_note"] = "当前穿搭和形象图已存入衣橱。退出旧版奶蛙，再打开新版播放器，即可在「打开穿搭…」中选图换装。"
                             result["new_player"] = str(installed_player(root))
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     result["error"] = str(exc)
