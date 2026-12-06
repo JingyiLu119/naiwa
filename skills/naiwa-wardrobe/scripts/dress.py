@@ -6,8 +6,11 @@ import json
 import math
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+BUNDLED_PET = ASSETS / "naiwa-side.png"
+BUNDLED_LAYOUT = ASSETS / "naiwa-side.json"
 PANEL = (
     "top_left", "neck_left", "neck_dip", "neck_right", "top_right",
     "side_right", "hem_right", "hem_center", "hem_left", "side_left",
@@ -59,11 +62,48 @@ def area(a, b, c):
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
 
-def panel_mesh(points):
+def curved_edge(first, middle, last, second_half, bend):
+    # Use arc lengths to parameterize the tangents even for an oblique neckline.
+    # At a change of slope the middle tangent is flat, keeping the curve inside
+    # the vertical range of its neighbors. The original shirt is sampled linearly.
+    left_span, right_span = math.dist(first, middle), math.dist(middle, last)
+    if min(left_span, right_span) <= 0:
+        raise ValueError("The neckline and hem require distinct landmarks")
+    left_slope = (middle[1] - first[1]) / left_span
+    right_slope = (last[1] - middle[1]) / right_span
+    center_slope = 0
+    if left_slope * right_slope > 0:
+        center_slope = 2 / (1 / left_slope + 1 / right_slope)
+    if second_half:
+        a, b = middle, last
+        tangent_a, tangent_b = center_slope * right_span, right_slope * right_span
+    else:
+        a, b = first, middle
+        tangent_a, tangent_b = left_slope * left_span, center_slope * left_span
+    values = []
+    for step in range(13):
+        t = step / 12
+        x = a[0] + (b[0] - a[0]) * t
+        y = a[1] + (b[1] - a[1]) * t
+        if bend:
+            even = t * t * (3 - 2 * t)
+            y = (1 - even) * a[1] + even * b[1] + t * (1 - t) * ((1 - t) * tangent_a - t * tangent_b)
+        values.append((x, y))
+    return values
+
+
+def panel_mesh(points, refine=False, bend=False):
     # A center below the sleeve junctions keeps the original neckline indentation.
     left, right, hem = points[9], points[5], points[7]
     center = tuple((left[i] + right[i]) * 0.34 + hem[i] * 0.32 for i in (0, 1))
-    return [(center, p, points[(i + 1) % len(points)]) for i, p in enumerate(points)]
+    triangles = []
+    for i, point in enumerate(points):
+        edge = [point, points[(i + 1) % len(points)]]
+        if refine and i in (1, 2, 6, 7):
+            start = 1 if i < 6 else 6
+            edge = curved_edge(*points[start:start + 3], i != start, bend)
+        triangles.extend((center, a, b) for a, b in zip(edge, edge[1:]))
+    return triangles
 
 
 def sleeve_mesh(points):
@@ -97,12 +137,27 @@ def warp_triangle(image, layer, source, target, label):
     layer.paste(tile, (x0, y0), tile_mask)
 
 
-def warp_piece(garment, source, target, size, mesh, label):
+def warp_piece(garment, source, source_mesh, target_mesh, size, label):
     image = clip_rgba(garment, mask_polygon(garment.size, source))
     layer = Image.new("RGBA", size)
-    for tri_s, tri_t in zip(mesh(source), mesh(target)):
+    for tri_s, tri_t in zip(source_mesh, target_mesh):
         warp_triangle(image, layer, tri_s, tri_t, label)
     return layer
+
+
+def shade_fabric(shirt, pet, protection):
+    # Extract broad variations in lighting without imprinting the character's
+    # small details. Excluded areas contribute neutral illumination to the blur.
+    illumination = ImageOps.grayscale(pet).point(lambda v: min(235, max(105, v)))
+    valid = ImageChops.multiply(pet.getchannel("A"), ImageOps.invert(protection))
+    illumination = Image.composite(illumination, Image.new("L", pet.size, 180), valid)
+    illumination = illumination.filter(ImageFilter.GaussianBlur(max(2, min(pet.size) / 34)))
+    mix = illumination.point(lambda v: round(255 * (min(222, max(123, v)) - 123) / 99))
+    rgb = shirt.convert("RGB")
+    brightness = ImageEnhance.Brightness(rgb)
+    shaded = Image.composite(brightness.enhance(1.055), brightness.enhance(0.925), mix)
+    shaded.putalpha(shirt.getchannel("A"))
+    return shaded
 
 
 def read_image(path, max_side):
@@ -130,15 +185,25 @@ def dress(pet_path, garment_path, layout, max_side):
         raise ValueError("The pet cutout is empty")
     source_panel, source_sleeve = read_pieces(layout.get("source"), garment.size, "source")
     target_panel, target_sleeve = read_pieces(layout.get("target"), canvas, "target")
-    shirt = warp_piece(garment, source_panel, target_panel, canvas, panel_mesh, "torso panel")
-    sleeve = warp_piece(garment, source_sleeve, target_sleeve, canvas, sleeve_mesh, "near sleeve")
+    smooth = layout.get("smooth_garment_curves", False)
+    shade = layout.get("shade_garment", False)
+    if type(smooth) is not bool or type(shade) is not bool:
+        raise ValueError("smooth_garment_curves and shade_garment must be true or false")
+    shirt = warp_piece(garment, source_panel, panel_mesh(source_panel, smooth),
+                       panel_mesh(target_panel, smooth, bend=True), canvas, "torso panel")
+    sleeve = warp_piece(garment, source_sleeve, sleeve_mesh(source_sleeve),
+                        sleeve_mesh(target_sleeve), canvas, "near sleeve")
     shirt.alpha_composite(sleeve)
     shirt = shirt.resize(pet.size, LANCZOS)
     if shirt.getchannel("A").getbbox() is None:
         raise ValueError("The source garment pieces are empty; check garment alpha and landmarks")
+    clip_to_pet = layout.get("clip_garment_to_pet", False)
+    if type(clip_to_pet) is not bool:
+        raise ValueError("clip_garment_to_pet must be true or false")
     polygons = layout.get("foreground", [])
     if not isinstance(polygons, list):
         raise ValueError("foreground must be a list of polygons")
+    protection = Image.new("L", pet.size)
     if polygons:
         # Cut a hole in the garment before compositing. Repainting the pet here
         # would double the alpha of soft fur and antialiased character outlines.
@@ -146,15 +211,31 @@ def dress(pet_path, garment_path, layout, max_side):
         draw = ImageDraw.Draw(protection)
         for points in polygons:
             draw.polygon(polygon(points, canvas, "foreground"), fill=255)
-        protected_pet = ImageChops.multiply(protection.resize(pet.size, LANCZOS), pet.getchannel("A"))
-        shirt.putalpha(ImageChops.multiply(shirt.getchannel("A"), ImageOps.invert(protected_pet)))
+        protection = protection.resize(pet.size, LANCZOS)
+    if shade:
+        shirt = shade_fabric(shirt, pet, protection)
+    if polygons:
+        if not clip_to_pet:
+            protection = ImageChops.multiply(protection, pet.getchannel("A"))
+        shirt.putalpha(ImageChops.multiply(shirt.getchannel("A"), ImageOps.invert(protection)))
+    if clip_to_pet:
+        # Blend garment color inside the existing figure, using the original
+        # silhouette as the final alpha, including its partially covered edge pixels.
+        silhouette = pet.getchannel("A")
+        coverage = ImageChops.multiply(shirt.getchannel("A"), silhouette.point(lambda alpha: 255 if alpha else 0))
+        result = Image.composite(shirt.convert("RGB"), pet.convert("RGB"), coverage)
+        result.putalpha(silhouette)
+        return result
     return Image.alpha_composite(pet, shirt)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("pet", "garment", "layout", "output"):
-        parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--garment", required=True, type=Path, help="Front-view T-shirt photo")
+    parser.add_argument("--layout", required=True, type=Path,
+                        help="Garment landmarks JSON with a source field; use a full layout with --pet")
+    parser.add_argument("--output", required=True, type=Path, help="Destination for the dressed PNG")
+    parser.add_argument("--pet", type=Path, help="Optional custom side-profile pet; defaults to the bundled character")
     parser.add_argument("--max-side", type=int, default=1024, help="Longest output edge in pixels (default 1024)")
     args = parser.parse_args()
     try:
@@ -162,10 +243,19 @@ def main():
             raise ValueError("--max-side must be between 64 and 2048")
         if args.output.suffix.lower() != ".png":
             raise ValueError("--output must be a PNG path")
-        if args.output.resolve() in {path.resolve() for path in (args.pet, args.garment, args.layout)}:
+        pet_path = args.pet if args.pet is not None else BUNDLED_PET
+        sources = (pet_path, args.garment, args.layout, BUNDLED_PET, BUNDLED_LAYOUT)
+        if args.output.resolve() in {path.resolve() for path in sources}:
             raise ValueError("Choose an output path distinct from the source files")
         layout = json.loads(args.layout.read_text(encoding="utf-8"))
-        result = dress(args.pet, args.garment, layout, args.max_side)
+        if args.pet is None:
+            if not isinstance(layout, dict) or set(layout) != {"source"}:
+                raise ValueError("With the bundled pet, the garment layout must contain only 'source'")
+            preset = json.loads(BUNDLED_LAYOUT.read_text(encoding="utf-8"))
+            if not isinstance(preset, dict):
+                raise ValueError("Bundled character layout must be a JSON object")
+            layout = {**preset, "source": layout["source"]}
+        result = dress(pet_path, args.garment, layout, args.max_side)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         result.save(args.output, format="PNG")
     except (ValueError, OSError, KeyError, TypeError, Image.DecompressionBombError) as exc:

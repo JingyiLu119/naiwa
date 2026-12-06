@@ -1,4 +1,4 @@
-"""Make a measured, side-by-side view of the two upright inputs for annotation."""
+"""Make a measured garment view, optionally alongside an upright character."""
 import argparse
 from pathlib import Path
 
@@ -32,17 +32,20 @@ def measured(path, label):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pet", required=True)
+    parser.add_argument("--pet", help="Optional character image for a side-by-side guide")
     parser.add_argument("--garment", required=True)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    pet = measured(args.pet, "1. Side-view character")
-    garment = measured(args.garment, "2. Front-view top")
-    pair = Image.new("RGB", (pet.width + garment.width, max(pet.height, garment.height)), "white")
-    pair.paste(pet)
-    pair.paste(garment, (pet.width, 0))
+    if args.pet:
+        pet = measured(args.pet, "1. Side-view character")
+        garment = measured(args.garment, "2. Front-view top")
+        guide = Image.new("RGB", (pet.width + garment.width, max(pet.height, garment.height)), "white")
+        guide.paste(pet)
+        guide.paste(garment, (pet.width, 0))
+    else:
+        guide = measured(args.garment, "Front-view top")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    pair.save(args.output, format="PNG")
+    guide.save(args.output, format="PNG")
 
 
 if __name__ == "__main__":
