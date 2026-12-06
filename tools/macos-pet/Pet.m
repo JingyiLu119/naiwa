@@ -92,23 +92,52 @@ static NSError *PackError(NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey:message}];
 }
 
+static NSData *ReadOutfitBytes(NSURL *url, NSError **error) {
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:url error:error];
+    if (!file) return nil;
+    struct stat st;
+    const NSUInteger cap = 64 * 1024 * 1024;
+    if (fstat(file.fileDescriptor, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 1 || st.st_size > cap) {
+        if (error) *error = PackError(@"请选择不超过 64 MiB 的 .naiwa 文件。");
+        [file closeFile]; return nil;
+    }
+    // Bound the actual read as well, even if a third party edits a non-atomic
+    // input file after it is opened. Publishers normally replace immutable files.
+    NSData *bytes = [file readDataUpToLength:cap + 1 error:error];
+    [file closeFile];
+    if (!bytes || bytes.length != (NSUInteger)st.st_size) {
+        if (error && !*error) *error = PackError(@"穿搭文件正在更改或未完整读取。");
+        return nil;
+    }
+    return bytes;
+}
+
 static NSImage *DocumentSprite(NSData *data) {
     if (![data isKindOfClass:NSData.class] || data.length < 8 ||
         memcmp(data.bytes, "\x89PNG\r\n\x1a\n", 8) != 0) return nil;
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (!src) return nil;
+    NSDictionary *meta = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+    NSUInteger width = [meta[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
+    NSUInteger height = [meta[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
+    if (!width || !height || width > 2048 || height > 2048 || CGImageSourceGetCount(src) != 1) {
+        CFRelease(src);
+        return nil;
+    }
     NSDictionary *opts = @{(__bridge NSString *)kCGImageSourceShouldCacheImmediately:@YES};
     CGImageRef pixels = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+    BOOL complete = CGImageSourceGetStatusAtIndex(src, 0) == kCGImageStatusComplete;
     CFRelease(src);
     if (!pixels) return nil;
+    if (!complete) { CGImageRelease(pixels); return nil; }
     NSImage *sprite = [[NSImage alloc] initWithCGImage:pixels size:NSMakeSize(CGImageGetWidth(pixels), CGImageGetHeight(pixels))];
     CGImageRelease(pixels);
     return sprite;
 }
 
 static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
-    if (!bytes) {
-        if (error) *error = PackError(@"未能读取穿搭文件。");
+    if (!bytes || bytes.length > 64 * 1024 * 1024) {
+        if (error) *error = PackError(@"穿搭文件缺失或超过 64 MiB。");
         return nil;
     }
     NSPropertyListFormat fmt;
@@ -119,7 +148,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
         ![obj[@"name"] isKindOfClass:NSString.class] || ![obj[@"revision"] isKindOfClass:NSString.class] ||
         [obj[@"revision"] length] != 32 ||
         [obj[@"revision"] rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location != NSNotFound ||
-        ![obj[@"frames"] isKindOfClass:NSArray.class]) {
+        ![obj[@"frames"] isKindOfClass:NSArray.class] || [obj[@"frames"] count] == 1 || [obj[@"frames"] count] > 32) {
         if (error) *error = PackError(@"无法识别穿搭文件的格式或版本。");
         return nil;
     }
@@ -222,7 +251,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 }
 
 - (BOOL)importOutfit:(NSURL *)url seed:(BOOL)seed error:(NSError **)error {
-    NSData *bytes = [NSData dataWithContentsOfURL:url options:0 error:error];
+    NSData *bytes = ReadOutfitBytes(url, error);
     if (!bytes || !DecodeOutfit(bytes, error)) return NO;
     if (!seed) return [bytes writeToURL:self.currentFile options:NSDataWritingAtomic error:error];
     // Install the initial example only if no other publisher has won first use.
@@ -254,7 +283,11 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 - (void)application:(NSApplication *)app openFiles:(NSArray<NSString *> *)names {
     BOOL ok = YES;
     for (NSString *path in names) {
-        ok = [self openOutfitFile:[NSURL fileURLWithPath:path]] && ok;
+        // AppKit may report shell arguments or NSUserDefaults values as files.
+        // Only registered outfit documents can trigger an import or a modal alert.
+        if ([path.pathExtension.lowercaseString isEqual:@"naiwa"]) {
+            ok = [self openOutfitFile:[NSURL fileURLWithPath:path]] && ok;
+        }
     }
     [app replyToOpenOrPrint:ok ? NSApplicationDelegateReplySuccess : NSApplicationDelegateReplyFailure];
 }
@@ -294,6 +327,8 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     self.frameIndex = -1;
     if (!self.frames.count) self.laughing = NO;
     self.petView.image = self.idle;
+    self.fullLaughItem.hidden = self.frames.count < 2;
+    self.petView.toolTip = self.frames.count ? @"移到奶蛙身上看它大笑，拖动移动，右键退出" : @"拖动移动，右键打开穿搭";
     [self checkHover:nil];
     [self updateMotion:nil];
     [self acknowledgeIfCurrent];
@@ -315,7 +350,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             NSError *err = nil;
-            NSData *bytes = [NSData dataWithContentsOfURL:url options:0 error:&err];
+            NSData *bytes = ReadOutfitBytes(url, &err);
             NaiwaOutfit *outfit = bytes ? DecodeOutfit(bytes, &err) : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.loading = NO;
@@ -377,7 +412,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
         if (FileStamp(seed)) [self importOutfit:seed seed:YES error:nil];
     }
     NSString *startStamp = FileStamp(self.currentFile);
-    NaiwaOutfit *now = startStamp ? DecodeOutfit([NSData dataWithContentsOfURL:self.currentFile], nil) : nil;
+    NaiwaOutfit *now = startStamp ? DecodeOutfit(ReadOutfitBytes(self.currentFile, nil), nil) : nil;
     if (!now) {
         NSURL *url = [self outfitURL];
         if (url) {
@@ -397,7 +432,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
         } else {
             if (!self.proofPath) [self chooseOutfit:nil];
             startStamp = FileStamp(self.currentFile);
-            now = startStamp ? DecodeOutfit([NSData dataWithContentsOfURL:self.currentFile], nil) : nil;
+            now = startStamp ? DecodeOutfit(ReadOutfitBytes(self.currentFile, nil), nil) : nil;
             if (!now) {
                 if (self.proofPath) [self fail:@"No complete outfit was available for the smoke test."];
                 else [NSApp terminate:nil];
@@ -445,20 +480,19 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     view.image = self.idle;
     __weak PetDelegate *owner = self;
     view.importDocument = ^BOOL(NSURL *file) { return [owner openOutfitFile:file]; };
-    [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     view.imageScaling = NSImageScaleProportionallyUpOrDown;
     view.imageFrameStyle = NSImageFrameNone;
     view.editable = NO;
+    [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     view.wantsLayer = YES;
     view.toolTip = @"移到奶蛙身上看它大笑，拖动移动，右键退出";
     [view setAccessibilityLabel:@"奶蛙桌宠"];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"奶蛙桌宠"];
     [menu addItemWithTitle:@"打开穿搭…" action:@selector(chooseOutfit:) keyEquivalent:@""].target = self;
-    if (self.frames.count >= 2) {
-        self.fullLaughItem = [menu addItemWithTitle:@"始终播放完整大笑" action:@selector(toggleFullLaugh:) keyEquivalent:@""];
-        self.fullLaughItem.target = self;
-        [menu addItem:NSMenuItem.separatorItem];
-    }
+    self.fullLaughItem = [menu addItemWithTitle:@"始终播放完整大笑" action:@selector(toggleFullLaugh:) keyEquivalent:@""];
+    self.fullLaughItem.target = self;
+    self.fullLaughItem.hidden = self.frames.count < 2;
+    [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit = [menu addItemWithTitle:@"退出桌宠" action:@selector(terminate:) keyEquivalent:@""];
     quit.target = NSApp;
     view.menu = menu;
@@ -619,9 +653,9 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
                 if (!samePID || !sameWindow || !sameFrame || !newIdle || !freshFrames.count) {
                     [self fail:@"Live replacement did not preserve the window and replace both idle and displayed animation pixels."]; return;
                 }
-                proof[@"same_pid"] = @(samePID); proof[@"same_window"] = @(sameWindow);
-                proof[@"same_position"] = @(sameFrame); proof[@"idle_changed"] = @(newIdle);
-                proof[@"hover_changed"] = @(freshFrames.count > 0);
+                proof[@"same_pid"] = samePID ? @YES : @NO; proof[@"same_window"] = sameWindow ? @YES : @NO;
+                proof[@"same_position"] = sameFrame ? @YES : @NO; proof[@"idle_changed"] = newIdle ? @YES : @NO;
+                proof[@"hover_changed"] = freshFrames.count ? @YES : @NO;
                 proof[@"previous_revision"] = self.priorRevision; proof[@"revision"] = self.activeRevision;
                 proof[@"x"] = @(self.panel.frame.origin.x); proof[@"y"] = @(self.panel.frame.origin.y);
                 proof[@"status"] = @"wardrobe_verified";
