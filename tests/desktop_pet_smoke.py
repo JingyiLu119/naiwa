@@ -27,9 +27,9 @@ def run_cli(source, destination, platform, export_only):
         command.extend(["--platform", platform, "--no-launch"])
     result = subprocess.run(command, capture_output=True, text=True, timeout=75)
     if result.returncode:
-        state = destination / "Naiwa-Desktop-Pet"
-        log = state / "viewer.log"
-        details = log.read_bytes()[-4000:].decode("utf-8", errors="replace") if log.is_file() else ""
+        folder = destination / "Naiwa-Desktop-Pet"
+        details = "\n".join(p.name + ": " + p.read_text(encoding="utf-8-sig", errors="replace")[-3500:]
+                            for p in folder.glob("viewer*") if p.suffix in (".txt", ".log"))
         raise RuntimeError(f"CLI exit {result.returncode}\n{result.stdout}\n{result.stderr}\n{details}")
     try:
         return json.loads(result.stdout)

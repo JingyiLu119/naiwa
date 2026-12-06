@@ -161,17 +161,20 @@ def start_viewer(directory, target, launcher):
     if target == "macos":
         script = launcher / "Contents" / "Resources" / "macos-pet.js"
         with (directory / "viewer.log").open("ab") as log:
-            subprocess.Popen(["/usr/bin/osascript", "-l", "JavaScript", str(script), str(directory / "pet.png")],
-                             cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                             start_new_session=True, close_fds=True)
-        return
+            return subprocess.Popen(
+                ["/usr/bin/osascript", "-l", "JavaScript", str(script), str(directory / "pet.png")],
+                cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True, close_fds=True,
+            )
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     args = [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-STA",
-            "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", str(directory / "windows-pet.ps1")]
+            "-ExecutionPolicy", "Bypass", "-File", str(directory / "windows-pet.ps1")]
     with (directory / "viewer.log").open("ab") as log:
-        subprocess.Popen(args, cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                         close_fds=True)
+        return subprocess.Popen(
+            args, cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+            close_fds=True,
+        )
 
 
 def main():
@@ -204,9 +207,13 @@ def main():
                       "directory": str(directory), "launcher": str(launcher), "revision": revision}
             if not args.no_launch:
                 try:
+                    child = None
                     if not acknowledged(directory, revision, 1.25):
-                        start_viewer(directory, args.platform, launcher)
-                    result["status"] = "visible" if acknowledged(directory, revision, MAX_WAIT_SECONDS) else "unconfirmed"
+                        child = start_viewer(directory, args.platform, launcher)
+                    visible = acknowledged(directory, revision, MAX_WAIT_SECONDS)
+                    result["status"] = "visible" if visible else "unconfirmed"
+                    if not visible and child is not None:
+                        result["viewer_exit_code"] = child.poll()
                 except (OSError, subprocess.SubprocessError) as exc:
                     result.update(status="unconfirmed", error=str(exc))
             # ASCII escapes keep machine-readable output usable on localized Windows consoles.
