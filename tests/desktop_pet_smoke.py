@@ -9,6 +9,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import UUID
 from zipfile import ZipFile
 
@@ -198,6 +199,32 @@ def check_packaged_windows_wardrobe(skill, work, portraits):
         pairs.append((Path(response["collection_file"]), Path(response["preview_file"]), source, response["revision"]))
         check_gallery(gallery, pairs)
         print("Packaged Windows wardrobe:", response, flush=True)
+
+    # Exercise the same callback as choosing the first PNG from the live WPF menu.
+    folder = Path(response["directory"])
+    menu = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
+         str(folder / "windows-pet.ps1"), "-WearPreview", str(pairs[0][1])],
+        capture_output=True, text=True, check=True, timeout=30)
+    picked = menu.stdout.strip()
+    UUID(picked)
+    choice = json.loads((folder / "gallery-choice.json").read_text(encoding="utf-8-sig"))
+    assert choice == {"Base": pairs[1][3], "Token": picked, "File": pairs[0][1].name}, choice
+    deadline = time.monotonic() + 12
+    while ack.read_text(encoding="utf-8-sig").strip() != picked:
+        if time.monotonic() >= deadline:
+            raise AssertionError("The visible WPF window did not acknowledge the chosen gallery PNG")
+        time.sleep(.1)
+    # A subsequent request for the second .naiwa supersedes the menu choice
+    # and wears the stored outfit without producing another copy in the gallery.
+    again = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+         str(skill / "scripts" / "runner-windows.ps1"), "desktop_pet.py", "--wear", str(pairs[1][0])],
+        env={**os.environ, "LOCALAPPDATA": str(profile)}, capture_output=True, text=True, check=True, timeout=90)
+    restored = json.loads(again.stdout)
+    assert restored["status"] == "visible" and restored["outfit_revision"] == pairs[1][3], restored
+    assert ack.read_text(encoding="utf-8-sig").strip() == restored["revision"] != picked
+    check_gallery(gallery, pairs)
 
     # Sharing the same installed Skill with a fresh account must start a private closet.
     other_profile = work / "Another friend"

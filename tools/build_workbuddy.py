@@ -10,8 +10,8 @@ HEADER = """---
 name: naiwa-wardrobe
 display_name: 奶蛙换装
 display_name_en: Naiwa Wardrobe
-description: 上传一张短袖照片，给奶蛙穿上它并自动打开独立桌宠。触发语包括给奶蛙穿上这件、奶蛙换装、把奶蛙放到桌面上。
-description_zh: 把一张短袖照片穿到同一只桌宠身上；Mac 版在换装时保留位置与悬停大笑，可导入 .naiwa 穿搭。
+description: 上传一张短袖照片，给奶蛙换装，自动存入当前用户的衣橱并显示桌宠。触发语包括给奶蛙穿上这件、奶蛙换装、把奶蛙放到桌面上。
+description_zh: 把一张短袖照片穿到奶蛙身上，在 Mac 或 Windows 自动保存穿搭文件和透明形象图。
 description_en: Dress the included Naiwa frog from one shirt photo and open an independent floating pet on a local Windows or macOS desktop.
 version: "2.2.0"
 author: "JingyiLu119"

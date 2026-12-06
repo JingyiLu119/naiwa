@@ -1,6 +1,6 @@
 ---
 name: naiwa-wardrobe
-description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿 PNG，并自动打开独立悬浮桌宠；在 Mac 的同一只奶蛙上自动换装并保留悬停大笑，也可打开 .naiwa 穿搭文件。适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
+description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿图，自动将穿搭和形象图存入当前用户的衣橱，并打开独立悬浮桌宠；在 Mac 的同一只奶蛙上自动换装并保留悬停大笑，也可打开 .naiwa 穿搭文件。适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
 ---
 
 # 奶蛙换装
