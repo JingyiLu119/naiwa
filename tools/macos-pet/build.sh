@@ -36,8 +36,8 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>Naiwa</string>
   <key>CFBundleDisplayName</key><string>奶蛙桌宠</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>6</string>
-  <key>CFBundleShortVersionString</key><string>6.0</string>
+  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleShortVersionString</key><string>7.0</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -46,6 +46,11 @@ cat > "$contents/Info.plist" <<'PLIST'
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>LSHandlerRank</key><string>Owner</string>
     <key>LSItemContentTypes</key><array><string>app.naiwawardrobe.outfit</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>奶蛙衣橱配对</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>app.naiwawardrobe.pair</string></array>
   </dict></array>
   <key>UTExportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>app.naiwawardrobe.outfit</string>
@@ -53,6 +58,13 @@ cat > "$contents/Info.plist" <<'PLIST'
     <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     <key>UTTypeTagSpecification</key><dict>
       <key>public.filename-extension</key><array><string>naiwa</string></array>
+    </dict>
+  </dict><dict>
+    <key>UTTypeIdentifier</key><string>app.naiwawardrobe.pair</string>
+    <key>UTTypeDescription</key><string>奶蛙衣橱配对</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict>
+      <key>public.filename-extension</key><array><string>naiwapair</string></array>
     </dict>
   </dict></array>
   <key>LSUIElement</key><true/>
@@ -66,9 +78,20 @@ if [[ $asset != --external ]]; then
         /usr/bin/ditto "$(dirname "$asset")/Naiwa-Laugh" "$contents/Resources/Naiwa-Laugh"
     fi
 fi
-/usr/bin/xcrun --sdk macosx clang -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -O2 -fobjc-arc -fblocks \
-    -framework AppKit -framework Foundation -framework CoreGraphics -framework ImageIO -framework QuartzCore \
-    "$srcdir/Pet.m" -o "$contents/MacOS/Naiwa"
+sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
+for arch in arm64 x86_64; do
+    obj="$work/$arch"
+    mkdir -p "$obj"
+    /usr/bin/xcrun swiftc -sdk "$sdk" -target "$arch-apple-macosx11.0" -swift-version 5 -O -parse-as-library \
+        -module-name NaiwaRelayKit -emit-object -emit-objc-header -emit-objc-header-path "$obj/NaiwaRelay-Swift.h" \
+        "$srcdir/NaiwaRelay.swift" -o "$obj/relay.o"
+    /usr/bin/xcrun --sdk macosx clang -arch "$arch" -mmacosx-version-min=11.0 -O2 -fobjc-arc -fblocks \
+        -fmodules -I "$obj" -c "$srcdir/Pet.m" -o "$obj/pet.o"
+    /usr/bin/xcrun swiftc -sdk "$sdk" -target "$arch-apple-macosx11.0" "$obj/pet.o" "$obj/relay.o" \
+        -framework AppKit -framework Foundation -framework CoreGraphics -framework ImageIO -framework QuartzCore \
+        -framework CryptoKit -o "$obj/Naiwa"
+done
+/usr/bin/lipo -create "$work/arm64/Naiwa" "$work/x86_64/Naiwa" -output "$contents/MacOS/Naiwa"
 /bin/chmod 755 "$contents/MacOS/Naiwa"
 /usr/bin/lipo "$contents/MacOS/Naiwa" -verify_arch arm64 x86_64
 /usr/bin/codesign --force --sign - --timestamp=none "$app"

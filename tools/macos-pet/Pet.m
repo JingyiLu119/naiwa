@@ -9,6 +9,7 @@
 #import <sys/stat.h>
 #import <errno.h>
 #import <string.h>
+#import "NaiwaRelay-Swift.h"
 
 @interface PetImageView : NSImageView
 @property (copy) BOOL (^importDocument)(NSURL *);
@@ -19,7 +20,7 @@
     NSArray *items = [drag.draggingPasteboard readObjectsForClasses:@[NSURL.class]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     NSURL *file = items.count == 1 ? items.firstObject : nil;
-    return [@[@"naiwa", @"png"] containsObject:file.pathExtension.lowercaseString ?: @""] ? file : nil;
+    return [@[@"naiwa", @"png", @"naiwapair"] containsObject:file.pathExtension.lowercaseString ?: @""] ? file : nil;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
     return [self droppedFile:drag] ? NSDragOperationCopy : NSDragOperationNone;
@@ -295,6 +296,12 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 @property NSUInteger priorEntries;
 @property (strong) NSMutableSet<NSData *> *probeImages;
 @property (strong) NSURL *wardrobe;
+@property (strong) NaiwaRelay *relay;
+@property (strong) NSURL *fixtureRoot;
+@property (strong) NSURL *smokePair;
+@property (strong) NSStatusItem *waitingItem;
+@property (weak) NSOpenPanel *startupPicker;
+@property BOOL didStart;
 @property (strong) NSURL *outfitsDirectory;
 @property (strong) NSURL *currentFile;
 @property (copy) NSString *activeRevision;
@@ -350,9 +357,14 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     return NO;
 }
 
-- (BOOL)importOutfitBytes:(NSData *)bytes seed:(BOOL)seed error:(NSError **)error {
+- (BOOL)importOutfitBytes:(NSData *)bytes revision:(NSString *)revision seed:(BOOL)seed error:(NSError **)error {
     NaiwaOutfit *incoming = bytes ? DecodeOutfit(bytes, error) : nil;
-    if (!incoming || !SaveToCollection(self.outfitsDirectory, incoming, bytes, error)) return NO;
+    if (!incoming) return NO;
+    if (revision && ![revision isEqual:incoming.revision]) {
+        if (error) *error = PackError(@"穿搭的版本与收件清单不符。");
+        return NO;
+    }
+    if (!SaveToCollection(self.outfitsDirectory, incoming, bytes, error)) return NO;
     if (!seed) {
         // A Finder document can arrive before startWindow has migrated a v4 current outfit.
         NSData *prior = ReadOutfitBytes(self.currentFile, nil);
@@ -373,6 +385,10 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     return NO;
 }
 
+- (BOOL)importOutfitBytes:(NSData *)bytes seed:(BOOL)seed error:(NSError **)error {
+    return [self importOutfitBytes:bytes revision:nil seed:seed error:error];
+}
+
 - (BOOL)importOutfit:(NSURL *)url seed:(BOOL)seed error:(NSError **)error {
     NSData *bytes = ReadOutfitBytes(url, error);
     return bytes && [self importOutfitBytes:bytes seed:seed error:error];
@@ -389,13 +405,93 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     return nil;
 }
 
+- (void)refreshAfterImport {
+    if (self.panel && !self.secondary) [self checkWardrobe:nil];
+    else if (self.waitingItem) [self startWindow];
+}
+
+- (void)setupRelay {
+    if (self.secondary) return;
+    __weak PetDelegate *owner = self;
+    self.relay = [[NaiwaRelay alloc] initWithRoot:self.wardrobe fixtureRoot:self.fixtureRoot receive:^BOOL(NSData *bytes, NSString *revision) {
+        PetDelegate *pet = owner;
+        NSError *error = nil;
+        if (![pet importOutfitBytes:bytes revision:revision seed:NO error:&error]) {
+            NSLog(@"无法接收新穿搭：%@", error.localizedDescription);
+            return NO;
+        }
+        [pet refreshAfterImport];
+        return YES;
+    }];
+}
+
+- (void)choosePair:(id)sender {
+    NSOpenPanel *picker = NSOpenPanel.openPanel;
+    picker.title = @"连接对话衣橱";
+    picker.message = @"选择这次对话提供的 .naiwapair 私人配对文件。连接后，奶蛙打开时会自动收取穿搭。";
+    picker.prompt = @"连接";
+    picker.allowedFileTypes = @[@"naiwapair"];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([picker runModal] == NSModalResponseOK) [self openOutfitFile:picker.URL];
+}
+
+- (void)disconnectRelay:(id)sender {
+    NSError *error = nil;
+    if (![self.relay disconnectWithError:&error]) [[NSAlert alertWithError:error] runModal];
+}
+
+- (void)pollRelay:(id)sender { [self.relay poll]; }
+
+- (void)addRelayActions:(NSMenu *)menu {
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"同步状态" action:@selector(relayStatus:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"连接对话衣橱…" action:@selector(choosePair:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"立即收取穿搭" action:@selector(pollRelay:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"断开衣橱同步" action:@selector(disconnectRelay:) keyEquivalent:@""].target = self;
+}
+
+- (void)relayStatus:(id)sender {}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(relayStatus:)) {
+        item.title = self.relay.status ?: @"尚未配对";
+        return NO;
+    }
+    if (item.action == @selector(disconnectRelay:) || item.action == @selector(pollRelay:)) return self.relay.connected;
+    return YES;
+}
+
+- (void)waitForFirstOutfit {
+    if (self.waitingItem) return;
+    self.waitingItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    self.waitingItem.button.title = @"奶蛙";
+    self.waitingItem.button.toolTip = @"奶蛙衣橱 · 等候第一套穿搭";
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"奶蛙衣橱"];
+    [menu addItemWithTitle:@"打开穿搭…" action:@selector(chooseOutfit:) keyEquivalent:@""].target = self;
+    [self addRelayActions:menu];
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"退出桌宠" action:@selector(terminate:) keyEquivalent:@""].target = NSApp;
+    self.waitingItem.menu = menu;
+}
+
 - (BOOL)openOutfitFile:(NSURL *)url {
+    if ([url.pathExtension.lowercaseString isEqual:@"naiwapair"]) {
+        NSError *error = nil;
+        if (self.relay && [self.relay openPair:url error:&error]) {
+            if (self.startupPicker.isVisible) [self.startupPicker cancel:nil];
+            return YES;
+        }
+        error = error ?: PackError(@"请先退出另一个正在运行的奶蛙，再用新版奶蛙打开配对文件。");
+        if (self.fixtureRoot || self.proofPath) NSLog(@"衣橱配对失败：%@", error.localizedDescription);
+        else [[NSAlert alertWithError:error] runModal];
+        return NO;
+    }
     NSError *error = nil;
     BOOL isPNG = [url.pathExtension.lowercaseString isEqual:@"png"];
     NSData *bytes = isPNG ? [self outfitForPreview:url] : ReadOutfitBytes(url, &error);
     if (isPNG && !bytes) error = PackError(@"请在衣橱中选择与穿搭配套的形象图，或打开 .naiwa 穿搭文件。");
     if (bytes && [self importOutfitBytes:bytes seed:NO error:&error]) {
-        if (self.panel && !self.secondary) [self checkWardrobe:nil];
+        [self refreshAfterImport];
         return YES;
     }
     if (self.proofPath) {
@@ -412,7 +508,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     for (NSString *path in names) {
         // AppKit may report shell arguments or NSUserDefaults values as files.
         // Only registered outfit documents can trigger an import or a modal alert.
-        if ([path.pathExtension.lowercaseString isEqual:@"naiwa"] ||
+        if ([@[@"naiwa", @"naiwapair"] containsObject:path.pathExtension.lowercaseString] ||
             ([path.pathExtension.lowercaseString isEqual:@"png"] && GalleryDocuments([NSURL fileURLWithPath:path], self.outfitsDirectory).count)) {
             ok = [self openOutfitFile:[NSURL fileURLWithPath:path]] && ok;
         }
@@ -426,12 +522,15 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 
 - (void)chooseOutfit:(id)sender {
     NSOpenPanel *picker = NSOpenPanel.openPanel;
-    picker.title = @"打开奶蛙穿搭";
-    picker.message = @"选择奶蛙的形象图即可换装，也可以打开新的 .naiwa 文件。";
+    BOOL firstUse = !self.panel && !self.waitingItem;
+    if (firstUse) self.startupPicker = picker;
+    picker.title = firstUse ? @"打开奶蛙穿搭或连接衣橱" : @"打开奶蛙穿搭";
+    picker.message = firstUse ? @"选择 .naiwapair 配对文件以自动收取穿搭，也可以选择 .naiwa 穿搭。" :
+        @"选择奶蛙的形象图即可换装，也可以打开新的 .naiwa 文件。";
     picker.prompt = @"穿上";
     picker.canChooseDirectories = NO;
     picker.allowsMultipleSelection = NO;
-    picker.allowedFileTypes = @[@"png", @"naiwa"];
+    picker.allowedFileTypes = firstUse ? @[@"png", @"naiwa", @"naiwapair"] : @[@"png", @"naiwa"];
     picker.delegate = self;
     NSError *error = nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:self.outfitsDirectory withIntermediateDirectories:YES attributes:nil error:&error]) {
@@ -472,7 +571,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     [self.petView displayIfNeeded]; [self.panel displayIfNeeded]; [CATransaction flush];
     NSPoint origin = self.panel.frame.origin;
     NSDictionary *ack = @{@"revision":self.activeRevision, @"pid":@(getpid()), @"window_number":@(self.panel.windowNumber),
-                          @"player_version":@6,
+                          @"player_version":@7,
                           @"x":@(origin.x), @"y":@(origin.y), @"frame_count":@(self.frames.count)};
     NSData *data = [NSJSONSerialization dataWithJSONObject:ack options:0 error:nil];
     NSURL *shown = [self.wardrobe URLByAppendingPathComponent:@"shown.json"];
@@ -569,6 +668,10 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
         });
         return;
     }
+    if (self.smokePair) [self openOutfitFile:self.smokePair];
+    [NSTimer scheduledTimerWithTimeInterval:self.fixtureRoot ? 0.5 : 60 target:self
+                                   selector:@selector(pollRelay:) userInfo:nil repeats:YES];
+    [self.relay poll];
     dispatch_async(dispatch_get_main_queue(), ^{ [self startWindow]; });
 }
 
@@ -629,8 +732,12 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
 }
 
 - (void)startWindow {
-    [self backfillPortraits];
-    [self loadStarterOutfits];
+    if (self.panel) return;
+    if (!self.didStart) {
+        self.didStart = YES;
+        [self backfillPortraits];
+        [self loadStarterOutfits];
+    }
     NSString *startStamp = FileStamp(self.currentFile);
     NSData *data = startStamp ? ReadOutfitBytes(self.currentFile, nil) : nil;
     NaiwaOutfit *now = data ? DecodeOutfit(data, nil) : nil;
@@ -656,15 +763,20 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
             }
             now = [NaiwaOutfit new]; now.idle = art; now.frames = frames;
         } else {
-            if (!self.proofPath) [self chooseOutfit:nil];
+            if (!self.proofPath && !self.relay.connected && !self.fixtureRoot) [self chooseOutfit:nil];
             startStamp = FileStamp(self.currentFile);
             now = startStamp ? DecodeOutfit(ReadOutfitBytes(self.currentFile, nil), nil) : nil;
             if (!now) {
-                if (self.proofPath) [self fail:@"No complete outfit was available for the smoke test."];
+                if (self.relay.connected || self.fixtureRoot) [self waitForFirstOutfit];
+                else if (self.proofPath) [self fail:@"No complete outfit was available for the smoke test."];
                 else [NSApp terminate:nil];
                 return;
             }
         }
+    }
+    if (self.waitingItem) {
+        [NSStatusBar.systemStatusBar removeStatusItem:self.waitingItem];
+        self.waitingItem = nil;
     }
     self.idle = now.idle;
     self.frames = now.frames;
@@ -718,6 +830,7 @@ static NaiwaOutfit *DecodeOutfit(NSData *bytes, NSError **error) {
     self.fullLaughItem = [menu addItemWithTitle:@"始终播放完整大笑" action:@selector(toggleFullLaugh:) keyEquivalent:@""];
     self.fullLaughItem.target = self;
     self.fullLaughItem.hidden = self.frames.count < 2;
+    [self addRelayActions:menu];
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit = [menu addItemWithTitle:@"退出桌宠" action:@selector(terminate:) keyEquivalent:@""];
     quit.target = NSApp;
@@ -1042,6 +1155,20 @@ int main(int argc, const char *argv[]) {
             NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
             delegate.wardrobe = [support URLByAppendingPathComponent:@"NaiwaWardrobe/Live" isDirectory:YES];
         }
+        NSUInteger inboxIndex = [args indexOfObject:@"--smoke-inbox-root"];
+        NSUInteger pairIndex = [args indexOfObject:@"--smoke-pair"];
+        if (inboxIndex != NSNotFound) {
+            if (rootIndex == NSNotFound || inboxIndex + 1 >= args.count || ![args[inboxIndex+1] isAbsolutePath]) {
+                fprintf(stderr, "--smoke-inbox-root needs an isolated --wardrobe-root and an absolute inbox path\n"); return 2;
+            }
+            delegate.fixtureRoot = [NSURL fileURLWithPath:args[inboxIndex+1] isDirectory:YES];
+        }
+        if (pairIndex != NSNotFound) {
+            if (!delegate.fixtureRoot || pairIndex + 1 >= args.count || ![args[pairIndex+1] isAbsolutePath]) {
+                fprintf(stderr, "--smoke-pair needs --smoke-inbox-root and an absolute pairing path\n"); return 2;
+            }
+            delegate.smokePair = [NSURL fileURLWithPath:args[pairIndex+1]];
+        }
         NSUInteger i = [args indexOfObject:@"--smoke-proof"];
         if (i == NSNotFound) {
             i = [args indexOfObject:@"--smoke-hover"];
@@ -1064,6 +1191,7 @@ int main(int argc, const char *argv[]) {
         if (![delegate prepareWardrobe:&error]) {
             fprintf(stderr, "Cannot open wardrobe: %s\n", error.localizedDescription.UTF8String); return 1;
         }
+        [delegate setupRelay];
         app.delegate = delegate;
         [app run];
     }

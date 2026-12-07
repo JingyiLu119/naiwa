@@ -5,6 +5,8 @@ on:
       - "tools/macos-pet/**"
       - "tests/make_hover_fixture.py"
       - "tests/live_wardrobe_smoke.py"
+      - "tests/wardrobe_sync_smoke.py"
+      - "skills/naiwa-wardrobe/scripts/wardrobe_sync.py"
       - "skills/naiwa-wardrobe/scripts/wardrobe.py"
       - "skills/naiwa-wardrobe/scripts/*laugh*.py"
       - ".github/workflows/native-mac-pet.yml"
@@ -14,7 +16,7 @@ permissions:
 jobs:
   finder:
     runs-on: macos-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - name: Build universal macOS bundle
@@ -83,11 +85,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install smoke test dependencies
+        run: python -m pip install pillow==12.2.0 cryptography
+      - name: Test encrypted delivery into a paired Mac wardrobe
+        run: python tests/wardrobe_sync_smoke.py --app "$RUNNER_TEMP/Naiwa Finder Test/Naiwa.app"
       - name: Test live outfits and Finder document import
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install pillow==12.2.0
           python tests/live_wardrobe_smoke.py \
             --app "$RUNNER_TEMP/Naiwa Finder Test/Naiwa.app" \
             --archive "$RUNNER_TEMP/naiwa-build/Naiwa-Mac.zip"

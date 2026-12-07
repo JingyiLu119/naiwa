@@ -20,7 +20,7 @@ from PIL import Image
 SCRIPTS = Path(__file__).resolve().parent
 DEFAULT_ROOT = Path.home() / "Library" / "Application Support" / "NaiwaWardrobe" / "Live"
 BUNDLE_ID = "app.naiwawardrobe.live"
-PLAYER_VERSION = 6
+PLAYER_VERSION = 7
 MAX_SIDE = 2048
 MAX_FRAME_COUNT = 32
 MAX_DOCUMENT = 64 * 1024 * 1024
@@ -293,7 +293,7 @@ def main():
                     if report:
                         result.update(status="visible", pid=report["pid"], window_number=report["window_number"])
                         if report.get("player_version", 4) < PLAYER_VERSION:
-                            result["upgrade_note"] = "当前穿搭和形象图已存入衣橱。退出旧版奶蛙，再打开新版播放器，即可在「打开穿搭…」中选图换装。"
+                            result["upgrade_note"] = "当前穿搭和形象图已存入衣橱。退出旧版奶蛙，再打开新版播放器，即可连接对话衣橱。"
                             result["new_player"] = str(installed_player(root))
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     result["error"] = str(exc)

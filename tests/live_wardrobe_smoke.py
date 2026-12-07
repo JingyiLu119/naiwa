@@ -198,7 +198,9 @@ def main():
         assert script.read_bytes() == UPDATER.read_bytes()
         cold_home = work / "Fresh user data"
         cold = cold_home / "Live"
-        installed = cold_home / "Player-v6" / "Naiwa.app"
+        with (app / "Contents" / "Info.plist").open("rb") as info:
+            player_build = plistlib.load(info)["CFBundleVersion"]
+        installed = cold_home / f"Player-v{player_build}" / "Naiwa.app"
         assert not cold_home.exists()
         started = run_updater([*old, "--root", str(cold)], script)
         cold_revision = snapshot(cold / "current.naiwa", green)
