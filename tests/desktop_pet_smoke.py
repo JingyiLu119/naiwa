@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -94,9 +95,44 @@ def render_shirts(skill, work):
     return portraits
 
 
-def check_gallery(gallery, pairs):
+def packaged_starters(skill):
+    relative = Path("scripts") / "starter-outfits"
+    expected = {"blue-shirt", "black-dress", "nezha"}
+    files = sorted((skill / relative).glob("*.naiwa"))
+    assert {p.stem for p in files} == expected, files
+    starters = {}
+    for source in files:
+        data = source.read_bytes()
+        assert data == (ROOT / "skills" / "naiwa-wardrobe" / relative / source.name).read_bytes()
+        outfit = plistlib.loads(data)
+        assert outfit["format"] == "naiwa.outfit.v1" and len(set(outfit["frames"])) >= 2
+        starters[source.stem] = (outfit["name"], outfit["revision"], data, outfit["idle"])
+    assert len({value[1] for value in starters.values()}) == len(expected)
+    return starters
+
+
+def start_wardrobe(skill, profile):
+    mac = sys.platform == "darwin"
+    script = "wardrobe.py" if mac else "desktop_pet.py"
+    env = {**os.environ, ("HOME" if mac else "LOCALAPPDATA"): str(profile)}
+    run = subprocess.run([sys.executable, str(skill / "scripts" / script), "--start"], env=env,
+                         capture_output=True, text=True, timeout=90)
+    if run.returncode:
+        raise RuntimeError(f"Could not open starter wardrobe: {run.stdout}\n{run.stderr}")
+    response = json.loads(run.stdout)
+    assert response["status"] == "visible", response
+    return response
+
+
+def check_gallery(gallery, pairs, starters):
     documents = set(gallery.glob("*.naiwa"))
     pictures = set(gallery.glob("*.png"))
+    for name, _, data, idle in starters.values():
+        document = gallery / (name + ".naiwa")
+        picture = document.with_suffix(".png")
+        assert document.read_bytes() == data and picture.read_bytes() == idle, document
+        documents.remove(document)
+        pictures.remove(picture)
     assert documents == {item[0] for item in pairs}, (documents, pairs)
     assert pictures == {item[1] for item in pairs}, (pictures, pairs)
     for document, picture, source, revision in pairs:
@@ -145,7 +181,7 @@ def apply_garment(skill, task, profile):
     return json.loads(result.stdout)
 
 
-def check_packaged_mac_wardrobe(skill, work, portraits, player_version):
+def check_packaged_mac_wardrobe(skill, work, portraits, player_version, starters):
     from live_wardrobe_smoke import app_files, native_pids
 
     profile = work / "Fresh wardrobe user"
@@ -153,6 +189,9 @@ def check_packaged_mac_wardrobe(skill, work, portraits, player_version):
     live = home / "Live"
     installed = home / f"Player-v{player_version}" / "Naiwa.app"
     assert not home.exists()
+    assert start_wardrobe(skill, profile)["revision"] == starters["blue-shirt"][1]
+    assert (live / "current.naiwa").read_bytes() == starters["blue-shirt"][2]
+    check_gallery(live / "Outfits", [], starters)
     pairs = []
     identity = previous = bundle = None
     for index, source in enumerate(portraits):
@@ -170,7 +209,7 @@ def check_packaged_mac_wardrobe(skill, work, portraits, player_version):
         check_worn_outfit(live, source, response, red_shirt=warm)
         if player_version >= 6:
             pairs.append((Path(response["collection_file"]), Path(response["preview_file"]), source, response["revision"]))
-            check_gallery(live / "Outfits", pairs)
+            check_gallery(live / "Outfits", pairs, starters)
         assert list(home.rglob("Naiwa.app")) == [installed]
         assert native_pids() == {response["pid"]}
         if warm:
@@ -183,12 +222,20 @@ def check_packaged_mac_wardrobe(skill, work, portraits, player_version):
             previous = response["revision"]
             bundle = app_files(installed)
         print("Packaged Mac wardrobe:", response, flush=True)
+    assert start_wardrobe(skill, profile)["revision"] == response["revision"]
+    check_gallery(live / "Outfits", pairs, starters)
 
 
-def check_packaged_windows_wardrobe(skill, work, portraits):
+def check_packaged_windows_wardrobe(skill, work, portraits, starters):
     # Set only this child's Windows profile path. Each invocation has a different cwd.
     profile = work / "Friend local app data"
     gallery = profile / "NaiwaWardrobe" / "Outfits"
+    initial = start_wardrobe(skill, profile)
+    folder = Path(initial["directory"])
+    assert initial["revision"] == starters["blue-shirt"][1]
+    assert (folder / "shown.txt").read_text(encoding="utf-8-sig").strip() == initial["revision"]
+    assert start_wardrobe(skill, profile)["revision"] == initial["revision"]
+    check_gallery(gallery, [], starters)
     pairs = []
     for source in portraits:
         response = apply_garment(skill, source.parent, profile)
@@ -197,7 +244,7 @@ def check_packaged_windows_wardrobe(skill, work, portraits):
         ack = Path(response["directory"]) / "shown.txt"
         assert ack.read_text(encoding="utf-8-sig").strip() == response["revision"]
         pairs.append((Path(response["collection_file"]), Path(response["preview_file"]), source, response["revision"]))
-        check_gallery(gallery, pairs)
+        check_gallery(gallery, pairs, starters)
         print("Packaged Windows wardrobe:", response, flush=True)
 
     # Exercise the same callback as choosing the first PNG from the live WPF menu.
@@ -215,6 +262,31 @@ def check_packaged_windows_wardrobe(skill, work, portraits):
         if time.monotonic() >= deadline:
             raise AssertionError("The visible WPF window did not acknowledge the chosen gallery PNG")
         time.sleep(.1)
+    assert start_wardrobe(skill, profile)["revision"] == picked
+    check_gallery(gallery, pairs, starters)
+
+    # Recreate a pre-starter Windows installation, including its last WPF menu
+    # selection. Its first --start after an upgrade must add samples but keep
+    # the two user outfits and the selection chosen before the upgrade.
+    legacy_profile = work / "Existing Windows profile"
+    legacy_root = legacy_profile / "NaiwaWardrobe"
+    legacy_folder = legacy_root / folder.name
+    legacy_folder.mkdir(parents=True)
+    for filename in (".naiwa-desktop-v1", "pet.png", "revision.txt", "gallery-choice.json"):
+        shutil.copy2(folder / filename, legacy_folder / filename)
+    legacy_gallery = legacy_root / "Outfits"
+    legacy_gallery.mkdir()
+    legacy_pairs = []
+    for document, picture, source, revision in pairs:
+        old_doc = legacy_gallery / document.name
+        old_picture = legacy_gallery / picture.name
+        shutil.copy2(document, old_doc)
+        shutil.copy2(picture, old_picture)
+        legacy_pairs.append((old_doc, old_picture, source, revision))
+    assert start_wardrobe(skill, legacy_profile)["revision"] == picked
+    assert (legacy_folder / "shown.txt").read_text(encoding="utf-8-sig").strip() == picked
+    check_gallery(legacy_gallery, legacy_pairs, starters)
+
     # A subsequent request for the second .naiwa supersedes the menu choice
     # and wears the stored outfit without producing another copy in the gallery.
     again = subprocess.run(
@@ -224,7 +296,7 @@ def check_packaged_windows_wardrobe(skill, work, portraits):
     restored = json.loads(again.stdout)
     assert restored["status"] == "visible" and restored["outfit_revision"] == pairs[1][3], restored
     assert ack.read_text(encoding="utf-8-sig").strip() == restored["revision"] != picked
-    check_gallery(gallery, pairs)
+    check_gallery(gallery, pairs, starters)
 
     # Sharing the same installed Skill with a fresh account must start a private closet.
     other_profile = work / "Another friend"
@@ -233,8 +305,8 @@ def check_packaged_windows_wardrobe(skill, work, portraits):
     other_gallery = other_profile / "NaiwaWardrobe" / "Outfits"
     assert response["status"] == "visible" and response["revision"] not in {item[3] for item in pairs}
     check_gallery(other_gallery, [(Path(response["collection_file"]), Path(response["preview_file"]),
-                                  source, response["revision"])])
-    check_gallery(gallery, pairs)
+                                  source, response["revision"])], starters)
+    check_gallery(gallery, pairs, starters)
 
 
 def main():
@@ -250,6 +322,7 @@ def main():
     with ZipFile(PACKAGE) as bundle:
         bundle.extractall(work / "Installed skills")
     skill = work / "Installed skills" / "naiwa-wardrobe"
+    starters = packaged_starters(skill)
     output = work / "Desktop pets"
     folder = output / "Naiwa-Desktop-Pet"
     source = work / "pet input.png"
@@ -261,6 +334,9 @@ def main():
     first_revision = verify(first, folder, platform, blue, "exported")
     assert not (folder / "shown.txt").exists(), "Plain export reported a shown revision"
     assert not (output / "Outfits").exists(), "Portable export wrote to a live wardrobe"
+    if platform == "windows":
+        check_gallery(folder / "Outfits", [], starters)
+        assert "-Portable" in Path(first["launcher"]).read_text(encoding="ascii")
     if options.export_only:
         print(f"Export succeeded on {platform}")
         return
@@ -276,9 +352,9 @@ def main():
     with ZipFile(skill / "scripts" / "viewer" / "naiwa-mac-app.zip") as player:
         version = int(plistlib.loads(player.read("Naiwa.app/Contents/Info.plist"))["CFBundleVersion"])
     if sys.platform == "darwin":
-        check_packaged_mac_wardrobe(skill, work, render_shirts(skill, work), version)
+        check_packaged_mac_wardrobe(skill, work, render_shirts(skill, work), version, starters)
     elif sys.platform == "win32" and version >= 6:
-        check_packaged_windows_wardrobe(skill, work, render_shirts(skill, work))
+        check_packaged_windows_wardrobe(skill, work, render_shirts(skill, work), starters)
 
 
 if __name__ == "__main__":

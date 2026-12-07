@@ -1,0 +1,84 @@
+name: Stage starter wardrobe ZIPs
+on:
+  push:
+    branches:
+      - feature/three-starter-outfits
+    paths:
+      - '.github/workflows/stage-starter-assets.yml'
+      - 'tools/build_workbuddy.py'
+      - 'tools/macos-pet/package-starters.sh'
+      - 'skills/naiwa-wardrobe/**'
+permissions: {}
+jobs:
+  stage:
+    if: github.repository == 'JingyiLu119/naiwa' && github.ref == 'refs/heads/feature/three-starter-outfits'
+    runs-on: macos-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the two public downloads
+        run: |
+          python3 tools/build_workbuddy.py
+          bash tools/macos-pet/package-starters.sh dist/naiwa-mac-starter.zip
+      - name: Check packaged outfits and stage verified Git blobs
+        env:
+          BLOB_UPLOAD_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import time
+          from urllib import request, error
+          import zipfile
+
+          source = Path('skills/naiwa-wardrobe/scripts/starter-outfits')
+          filenames = ('blue-shirt.naiwa', 'black-dress.naiwa', 'nezha.naiwa')
+          workbuddy = Path('dist/naiwa-wardrobe-workbuddy.zip')
+          mac = Path('dist/naiwa-mac-starter.zip')
+          for package in (workbuddy, mac):
+              with zipfile.ZipFile(package) as archive:
+                  assert archive.testzip() is None
+                  outfits = {n for n in archive.namelist() if n.endswith('.naiwa')}
+                  for name in filenames:
+                      if package == workbuddy:
+                          member = 'naiwa-wardrobe/scripts/starter-outfits/' + name
+                      else:
+                          member = 'Naiwa.app/Contents/Resources/Outfits/' + ('Naiwa-Initial.naiwa' if name == 'blue-shirt.naiwa' else name)
+                      assert archive.read(member) == (source / name).read_bytes(), (package, member)
+                      outfits.remove(member)
+                  # ditto can optionally emit resource-fork sidecars.
+                  assert all(n.startswith('__MACOSX/') for n in outfits), outfits
+                  assert not any(n.endswith('.naiwapair') for n in archive.namelist())
+
+          url = 'https://api.github.com/repos/JingyiLu119/naiwa/git/blobs'
+          headers = {'Accept': 'application/vnd.github+json',
+                     'Content-Type': 'application/json',
+                     'Authorization': 'Bearer ' + os.environ['BLOB_UPLOAD_TOKEN'],
+                     'X-GitHub-Api-Version': '2022-11-28'}
+          for path in (workbuddy, mac):
+              data = path.read_bytes()
+              oid = hashlib.sha1(f'blob {len(data)}\0'.encode('ascii') + data).hexdigest()
+              body = json.dumps({'content': base64.b64encode(data).decode('ascii'), 'encoding': 'base64'}).encode('utf-8')
+              for attempt in range(3):
+                  try:
+                      with request.urlopen(request.Request(url, data=body, headers=headers, method='POST'), timeout=120) as response:
+                          receipt = json.load(response)
+                      break
+                  except error.HTTPError as exc:
+                      if exc.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                          raise
+                  except (error.URLError, TimeoutError):
+                      if attempt == 2:
+                          raise
+                  time.sleep(2 ** attempt)
+              assert receipt['sha'] == oid, (path, oid, receipt['sha'])
+              print('STAGED_ZIP', json.dumps({'path': str(path), 'sha': oid, 'bytes': len(data),
+                                               'sha256': hashlib.sha256(data).hexdigest()}), flush=True)
+          PY

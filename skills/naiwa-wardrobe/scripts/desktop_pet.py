@@ -35,7 +35,7 @@ fi
 exec /usr/bin/osascript -l JavaScript "$resources/macos-pet.js" "$image"
 """
 WINDOWS_START = """@echo off
-start "" "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0windows-pet.ps1"
+start "" "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0windows-pet.ps1"{portable_flag}
 """
 
 
@@ -136,11 +136,12 @@ def windows_outfit(image, name, supplied_frames):
             return wardrobe.outfit(image, name, None, static=True)
 
 
-def make_launcher(directory, target, photo, revision):
+def make_launcher(directory, target, photo, revision, portable=False):
     if target == "windows":
         write_file(directory / "windows-pet.ps1", (VIEWERS / "windows-pet.ps1").read_bytes())
         launcher = directory / "Start-Naiwa.cmd"
-        write_file(launcher, WINDOWS_START.replace("\n", "\r\n").encode("ascii"))
+        start = WINDOWS_START.format(portable_flag=" -Portable" if portable else "")
+        write_file(launcher, start.replace("\n", "\r\n").encode("ascii"))
         return launcher
     launcher = directory / "Naiwa.app"
     contents = launcher / "Contents"
@@ -168,8 +169,9 @@ def acknowledged(directory, revision, seconds):
     until = time.monotonic() + seconds
     while True:
         try:
-            if (directory / "shown.txt").read_text(encoding="utf-8-sig").strip() == revision:
-                return True
+            token = (directory / "shown.txt").read_text(encoding="utf-8-sig").strip()
+            if token == revision or (revision is None and len(token) == 32 and all(c in "0123456789abcdef" for c in token)):
+                return token
         except (OSError, UnicodeError):
             pass
         if time.monotonic() >= until:
@@ -201,6 +203,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--image", type=Path, help="Transparent dressed PNG.")
+    source.add_argument("--start", action="store_true", help="Open the initial or current Windows wardrobe.")
     source.add_argument("--wear", type=Path, help="Apply an existing .naiwa outfit on Windows.")
     parser.add_argument("--frames", type=Path, help="Existing Windows outfit animation directory for a custom portrait.")
     parser.add_argument("--name", default="奶蛙", help="Name for this outfit.")
@@ -214,50 +217,75 @@ def main():
         parser.error("Specify --output-root when exporting for another operating system.")
     if (args.wear or args.frames) and (args.platform != "windows" or args.no_launch):
         parser.error("--wear and --frames are available when applying an outfit on Windows")
-    if args.wear and args.frames:
+    if args.start and args.platform != "windows":
+        parser.error("On a local Mac, use wardrobe.py --start")
+    if (args.wear or args.start) and args.frames:
         parser.error("A .naiwa outfit already contains its animation")
     parent = (args.output_root or app_data(args.platform)).expanduser().resolve()
     directory = parent / PACKAGE
     try:
         gallery = args.platform == "windows" and not args.no_launch
-        if args.wear:
-            data, doc = wardrobe.read_outfit(args.wear)
-            name, source_revision, idle = doc["name"], doc["revision"], doc["idle"]
-            frame_count = len(doc["frames"])
-            photo = prepare_sprite(io.BytesIO(idle))
-            # An explicit rewear should also clear a manually selected WPF preview.
-            revision = uuid.uuid4().hex
-        else:
-            name = args.name
-            photo = prepare_sprite(args.image)
-            if gallery:
-                source_revision, frame_count, data, idle = windows_outfit(args.image, name, args.frames)
-                revision = source_revision
-            else:
-                revision = uuid.uuid4().hex
         with folder_lock(parent):
             marker = directory / MARKER
             directory.mkdir(exist_ok=True)
             if not marker.is_file() and any(directory.iterdir()):
                 raise ValueError(f"Destination contains unrelated files: {directory}. Choose another output root.")
             write_file(marker, b"Naiwa desktop pet\n")
-            if gallery:
-                saved, preview = wardrobe.collect(wardrobe.collection_paths(parent, name, source_revision), data, idle)
-            launcher = make_launcher(directory, args.platform, photo, revision)
-            write_file(directory / "pet.png", photo)
-            write_file(directory / "revision.txt", revision.encode("ascii"))
-            result = {"status": "exported", "platform": args.platform, "outfit": name,
+            if args.platform == "windows":
+                # A portable folder is self-contained after the user copies it to another PC.
+                wardrobe.seed_starters(parent if gallery else directory)
+            revision_path = directory / "revision.txt"
+            sprite_path = directory / "pet.png"
+            resume = args.start and revision_path.is_file() and sprite_path.is_file()
+            if resume:
+                # Keep the WPF gallery choice, which is associated with this exact base revision.
+                revision = revision_path.read_text(encoding="ascii").strip()
+                photo = None
+            else:
+                if args.wear or args.start:
+                    payload = args.wear or wardrobe.STARTER_DIR / wardrobe.STARTER_FILES[0]
+                    data, doc = wardrobe.read_outfit(payload)
+                    name, source_revision, idle = doc["name"], doc["revision"], doc["idle"]
+                    frame_count = len(doc["frames"])
+                    photo = prepare_sprite(io.BytesIO(idle))
+                    revision = source_revision if args.start else uuid.uuid4().hex
+                else:
+                    name = args.name
+                    photo = prepare_sprite(args.image)
+                    if gallery:
+                        source_revision, frame_count, data, idle = windows_outfit(args.image, name, args.frames)
+                        revision = source_revision
+                    else:
+                        revision = uuid.uuid4().hex
+                if gallery:
+                    saved, preview = wardrobe.collect(wardrobe.collection_paths(parent, name, source_revision), data, idle)
+            launcher = make_launcher(directory, args.platform, photo, revision, portable=args.no_launch)
+            result = {"status": "exported", "platform": args.platform,
                       "directory": str(directory), "launcher": str(launcher), "revision": revision}
-            if gallery:
-                result.update(collection_file=str(saved), preview_file=str(preview),
-                              outfit_revision=source_revision, frame_count=frame_count)
+            if not resume:
+                write_file(sprite_path, photo)
+                write_file(revision_path, revision.encode("ascii"))
+                result["outfit"] = name
+                if gallery:
+                    result.update(collection_file=str(saved), preview_file=str(preview),
+                                  outfit_revision=source_revision, frame_count=frame_count)
             if not args.no_launch:
                 try:
                     child = None
-                    if not acknowledged(directory, revision, 1.25):
+                    expected = revision
+                    if resume:
+                        # Ask the active window for a fresh token. A closed viewer may
+                        # have left an old receipt, and the user may have selected a
+                        # different outfit in WPF since the last CLI invocation.
+                        (directory / "shown.txt").unlink(missing_ok=True)
+                        expected = None
+                    visible = acknowledged(directory, expected, 1.25)
+                    if not visible:
                         child = start_viewer(directory, args.platform, launcher)
-                    visible = acknowledged(directory, revision, MAX_WAIT_SECONDS)
+                        visible = acknowledged(directory, expected, MAX_WAIT_SECONDS)
                     result["status"] = "visible" if visible else "unconfirmed"
+                    if visible:
+                        result["revision"] = visible
                     if not visible and child is not None:
                         result["viewer_exit_code"] = child.poll()
                 except (OSError, subprocess.SubprocessError) as exc:

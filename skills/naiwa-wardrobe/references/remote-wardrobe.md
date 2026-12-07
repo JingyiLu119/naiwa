@@ -12,7 +12,7 @@ For a new pairing, run the following with a private destination. The assistant e
 python3 scripts/wardrobe_sync.py pair --repository OWNER/REPO --output PRIVATE/Naiwa-Remote-Wardrobe.naiwapair
 ```
 
-Have the wearer quit an older player once and open the [Mac v7+ player](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip). Open the private `.naiwapair` on the Mac once using Finder or the player's “连接对话衣橱…” command. On first launch with an empty wardrobe, select the private file directly in the “打开奶蛙穿搭或连接衣橱” chooser. Once paired, the “奶蛙” menu bar item remains available while waiting for the first garment. A pairing file issued by the sender is not an acknowledgment from the Mac. Pairing sends no garments. Only send older outfits if the user explicitly asks for them.
+Have the wearer quit an older player once and open the [Mac v7+ player](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/dist/naiwa-mac-starter.zip). Open the private `.naiwapair` on the Mac once using Finder or the player's “连接对话衣橱…” command. The standalone player opens with three built-in outfits. A new wardrobe displays the blue shirt. A pairing file issued by the sender is not an acknowledgment from the Mac. Pairing sends no garments. Only send older outfits if the user explicitly asks for them.
 
 ## Deliver a new completed outfit
 
