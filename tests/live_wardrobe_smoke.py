@@ -100,15 +100,47 @@ def native_pids():
     return result
 
 
+def test_starter_download(archive, work, outfit_sources):
+    directory = work / "Standalone download"
+    directory.mkdir()
+    subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(directory)], check=True)
+    app = directory / "Naiwa.app"
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+    # People may move just the application to their Applications folder.
+    moved = work / "Moved app" / "Naiwa.app"
+    moved.parent.mkdir()
+    app.rename(moved)
+    root = work / "Starter wardrobe"
+    current = root / "current.naiwa"
+    expected = {plistlib.loads(data)["revision"]: data for data in outfit_sources.values()}
+    for name in ("blue-shirt", "nezha", "black-dress"):
+        if current.exists():
+            current.write_bytes(outfit_sources[name])  # Simulate a previous session's choice.
+        proof = work / ("starter-" + name + ".json")
+        subprocess.run(["/usr/bin/open", "-n", "-W", str(moved), "--args", "--wardrobe-root", str(root),
+                        "--smoke-proof", str(proof), "--quit-after-proof"], check=True, timeout=45)
+        assert wait_json(proof)["status"] == "visible"
+        assert current.read_bytes() == outfit_sources[name]
+        check_collection(root, expected)
+    print("Standalone Mac: three complete selectable starter outfits, blue default and previous outfit retained", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path, help="Actual neutral player ZIP from this CI run")
+    parser.add_argument("--starter-archive", type=Path, help="Standalone Mac release with all three embedded outfits")
     opts = parser.parse_args()
     app = opts.app.resolve(strict=True)
     originals = app_files(app)
     work = Path(tempfile.mkdtemp(prefix="Naiwa Live Switch ", dir=os.environ.get("RUNNER_TEMP")))
     print("Test workspace:", work, flush=True)
+    outfit_sources = {name: (UPDATER.parent / "starter-outfits" / (name + ".naiwa")).read_bytes()
+                      for name in ("blue-shirt", "nezha", "black-dress")}
+    expected_starters = {plistlib.loads(data)["revision"]: data for data in outfit_sources.values()}
+    assert len(expected_starters) == 3
+    if opts.starter_archive:
+        test_starter_download(opts.starter_archive, work, outfit_sources)
     green = (0, 255, 0, 255)
     red = (255, 0, 0, 255)
     old = fixture(work / "Green", green)
@@ -178,6 +210,7 @@ def main():
             "same_pid", "same_window", "same_position", "idle_changed", "hover_changed")), witness
         assert witness["picker_visible"] is True and witness["picker_can_wear_png"] is True, witness
         assert Path(witness["picker_directory"]).samefile(live / "Outfits"), witness
+        expected.update(expected_starters)
         expected[revision] = current.read_bytes()
         check_collection(live, expected)
         assert witness["frame_count"] == 12 and witness["distinct_frames"] >= 2, witness
@@ -193,6 +226,7 @@ def main():
         staged = work / "Installed skills" / "naiwa-wardrobe" / "scripts"
         (staged / "viewer").mkdir(parents=True)
         script = staged / "wardrobe.py"
+        shutil.copytree(UPDATER.parent / "starter-outfits", staged / "starter-outfits")
         shutil.copyfile(UPDATER, script)
         shutil.copyfile(opts.archive, staged / "viewer" / "naiwa-mac-app.zip")
         assert script.read_bytes() == UPDATER.read_bytes()
@@ -204,7 +238,7 @@ def main():
         assert not cold_home.exists()
         started = run_updater([*old, "--root", str(cold)], script)
         cold_revision = snapshot(cold / "current.naiwa", green)
-        cold_expected = {cold_revision: (cold / "current.naiwa").read_bytes()}
+        cold_expected = {**expected_starters, cold_revision: (cold / "current.naiwa").read_bytes()}
         assert started["status"] == "visible" and started["revision"] == cold_revision, started
         assert native_pids() == {started["pid"]}, "Cold launch did not leave exactly one native app"
         assert list(cold_home.rglob("Naiwa.app")) == [installed]

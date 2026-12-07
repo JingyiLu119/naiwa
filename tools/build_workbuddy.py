@@ -10,10 +10,10 @@ HEADER = """---
 name: naiwa-wardrobe
 display_name: 奶蛙换装
 display_name_en: Naiwa Wardrobe
-description: 上传一张短袖照片，给奶蛙换装，自动存入当前用户的衣橱并显示桌宠。也支持给 Mac 配对远程对话衣橱。触发语包括给奶蛙穿上这件、连接对话衣橱。
+description: 上传一张短袖照片，给奶蛙换装，自动存入当前用户的衣橱并显示桌宠。也支持给 Mac 配对远程对话衣橱。内置蓝色短袖、哪吒装和小黑裙，支持打开奶蛙、给奶蛙穿上这件、连接对话衣橱。
 description_zh: 把一张短袖照片穿到奶蛙身上，在 Mac 或 Windows 自动保存穿搭文件和透明形象图。
 description_en: Dress the included Naiwa frog from one shirt photo and open an independent floating pet on a local Windows or macOS desktop.
-version: "2.3.0"
+version: "2.4.0"
 author: "JingyiLu119"
 examples_zh:
   - "给奶蛙穿上这件，放到我的桌面上。"
@@ -34,6 +34,9 @@ def main():
             files[item.relative_to(SOURCE).as_posix()] = item.read_bytes()
     for name in ("references/remote-wardrobe.md", "scripts/laugh-template.zip", "scripts/viewer/naiwa-mac-app.zip"):
         files[name] = (SOURCE / name).read_bytes()
+    for slug in ("blue-shirt", "nezha", "black-dress"):
+        rel = f"scripts/starter-outfits/{slug}.naiwa"
+        files[rel] = (SOURCE / rel).read_bytes()
     for file in ("naiwa-side.png", "naiwa-side.json"):
         files["templates/" + file] = (SOURCE / "assets" / file).read_bytes()
 

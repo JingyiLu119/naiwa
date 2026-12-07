@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - "tools/macos-pet/**"
+      - "skills/naiwa-wardrobe/scripts/starter-outfits/**"
+      - "skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip"
       - "tests/make_hover_fixture.py"
       - "tests/live_wardrobe_smoke.py"
       - "tests/wardrobe_sync_smoke.py"
@@ -94,16 +96,25 @@ jobs:
         run: python -m pip install pillow==12.2.0 cryptography
       - name: Test encrypted delivery into a paired Mac wardrobe
         run: python tests/wardrobe_sync_smoke.py --app "$RUNNER_TEMP/Naiwa Finder Test/Naiwa.app"
+      - name: Package the three starter outfits into the standalone Mac download
+        run: bash tools/macos-pet/package-starters.sh "$RUNNER_TEMP/Naiwa-Mac-starter.zip"
       - name: Test live outfits and Finder document import
         shell: bash
         run: |
           set -euo pipefail
           python tests/live_wardrobe_smoke.py \
             --app "$RUNNER_TEMP/Naiwa Finder Test/Naiwa.app" \
-            --archive "$RUNNER_TEMP/naiwa-build/Naiwa-Mac.zip"
+            --archive "$RUNNER_TEMP/naiwa-build/Naiwa-Mac.zip" \
+            --starter-archive "$RUNNER_TEMP/Naiwa-Mac-starter.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Naiwa-Mac-native
           path: ${{ runner.temp }}/naiwa-build/Naiwa-Mac.zip
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Naiwa-Mac-starter
+          path: ${{ runner.temp }}/Naiwa-Mac-starter.zip
           if-no-files-found: error
           retention-days: 3

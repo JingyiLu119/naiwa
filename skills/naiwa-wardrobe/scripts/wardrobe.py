@@ -18,6 +18,8 @@ import uuid
 from PIL import Image
 
 SCRIPTS = Path(__file__).resolve().parent
+STARTER_DIR = SCRIPTS / "starter-outfits"
+STARTER_FILES = ("blue-shirt.naiwa", "black-dress.naiwa", "nezha.naiwa")
 DEFAULT_ROOT = Path.home() / "Library" / "Application Support" / "NaiwaWardrobe" / "Live"
 BUNDLE_ID = "app.naiwawardrobe.live"
 PLAYER_VERSION = 7
@@ -185,6 +187,18 @@ def read_outfit(path):
     return data, doc
 
 
+def seed_starters(root):
+    # Commit the marker only after all three immutable outfits and their exact
+    # PNGs are safely stored. A retry reuses any pairs already written.
+    marker = root / ".starter-outfits-v1"
+    if marker.is_file():
+        return
+    for filename in STARTER_FILES:
+        data, doc = read_outfit(STARTER_DIR / filename)
+        collect(collection_paths(root, doc["name"], doc["revision"]), data, doc["idle"])
+    atomic_write(marker, b"1\n")
+
+
 def preserve_previous(current):
     # Older players kept only current.naiwa. Migrate a valid document before it is replaced.
     try:
@@ -210,8 +224,9 @@ def wait_shown(root, revision, seconds):
             info = json.loads((root / "shown.json").read_text(encoding="utf-8"))
             if (isinstance(info, dict) and info.get("revision") == revision and
                     isinstance(info.get("pid"), int) and info["pid"] > 0 and info.get("window_number", 0) > 0):
+                os.kill(info["pid"], 0)
                 return info
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, OverflowError):
             pass
         if time.monotonic() >= until:
             return None
@@ -259,7 +274,10 @@ def show(root, revision, app):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--image", type=Path)
+    source.add_argument("--wear", type=Path, help="Wear an existing .naiwa document")
+    source.add_argument("--start", action="store_true", help="Open the wardrobe wearing the last or initial outfit")
     parser.add_argument("--name", default="奶蛙")
     parser.add_argument("--export", type=Path, help="Save a single .naiwa file for an existing Mac pet")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="Live wardrobe storage")
@@ -270,24 +288,37 @@ def main():
     args = parser.parse_args()
     if not args.export and sys.platform != "darwin":
         parser.error("To update a Mac from a remote task, use --export and send the .naiwa file")
+    if not args.image and (args.export or args.frames or args.static):
+        parser.error("--export, --frames and --static require --image")
     if args.export and args.export.suffix.lower() != ".naiwa":
         parser.error("Use the .naiwa extension for a wearable outfit")
     try:
-        revision, count, data, idle = outfit(args.image, args.name, args.frames, args.static)
-        result = {"status": "exported", "name": args.name, "revision": revision, "frame_count": count}
+        if args.image:
+            revision, count, data, idle = outfit(args.image, args.name, args.frames, args.static)
+            name = args.name
         if args.export:
             dest = args.export.expanduser().resolve()
             atomic_write(dest, data)
-            result["outfit_file"] = str(dest)
+            result = {"status": "exported", "name": name, "revision": revision, "frame_count": count,
+                      "outfit_file": str(dest)}
         else:
             root = args.root.expanduser().resolve()
             with writer_lock(root):
                 current = root / "current.naiwa"
-                preserve_previous(current)
-                saved, preview = collect(collection_paths(root, args.name, revision), data, idle)
-                atomic_write(current, data)
-                result.update(status="unconfirmed", outfit_file=str(current), collection_file=str(saved),
-                              preview_file=str(preview))
+                if not args.start:
+                    preserve_previous(current)
+                seed_starters(root)
+                if args.start and not current.exists():
+                    # A Finder import can win first launch while the examples are copied.
+                    atomic_write(current, (STARTER_DIR / STARTER_FILES[0]).read_bytes(), replace=False)
+                if args.wear or args.start:
+                    data, doc = read_outfit(args.wear or current)
+                    name, revision, idle, count = doc["name"], doc["revision"], doc["idle"], len(doc["frames"])
+                saved, preview = collect(collection_paths(root, name, revision), data, idle)
+                if not args.start:
+                    atomic_write(current, data)
+                result = {"status": "unconfirmed", "name": name, "revision": revision, "frame_count": count,
+                          "outfit_file": str(current), "collection_file": str(saved), "preview_file": str(preview)}
                 try:
                     report = show(root, revision, args.app.expanduser().resolve() if args.app else None)
                     if report:

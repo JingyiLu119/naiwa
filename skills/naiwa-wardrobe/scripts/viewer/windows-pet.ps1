@@ -1,5 +1,5 @@
 # A local, standalone WPF viewer. Run with Windows PowerShell 5.1 in STA mode.
-param([string] $ImagePath, [string] $WearPreview)
+param([string] $ImagePath, [string] $WearPreview, [switch] $Portable)
 $ErrorActionPreference = 'Stop'
 $diagFolder = $PSScriptRoot
 $phase = 'starting'
@@ -138,7 +138,7 @@ function Set-PetSnapshot($snapshot) {
 }
 
 function Confirm-PetShown {
-    if ($state.Visible -and $state.Token -and $state.Token -ne $state.Acknowledged) {
+    if ($state.Visible -and $state.Token -and ($state.Token -ne $state.Acknowledged -or -not [IO.File]::Exists($shownPath))) {
         [IO.File]::WriteAllText($shownPath, $state.Token, [Text.UTF8Encoding]::new($false))
         $state.Acknowledged = $state.Token
         Write-ViewerPhase "displayed $($state.Token)"
@@ -157,7 +157,8 @@ try {
     $folder = $imageFile.Directory.FullName
     $revisionPath = [IO.Path]::Combine($folder, 'revision.txt')
     $shownPath = [IO.Path]::Combine($folder, 'shown.txt')
-    $galleryFolder = [IO.Path]::Combine([IO.Directory]::GetParent($folder).FullName, 'Outfits')
+    $galleryRoot = if ($Portable) { $folder } else { [IO.Directory]::GetParent($folder).FullName }
+    $galleryFolder = [IO.Path]::Combine($galleryRoot, 'Outfits')
     $choicePath = [IO.Path]::Combine($folder, 'gallery-choice.json')
     if ($WearPreview) {
         Add-Type -AssemblyName PresentationCore

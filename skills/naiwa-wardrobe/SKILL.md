@@ -1,6 +1,6 @@
 ---
 name: naiwa-wardrobe
-description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿图，自动将穿搭和形象图存入当前用户的衣橱，并打开独立悬浮桌宠；在 Mac 的同一只奶蛙上自动换装并保留悬停大笑，支持配对远程对话衣橱，后续穿搭可自动送达 Mac，也可打开 .naiwa 穿搭文件。适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
+description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿图，自动将穿搭和形象图存入当前用户的衣橱，并打开独立悬浮桌宠；在 Mac 的同一只奶蛙上自动换装并保留悬停大笑，支持配对远程对话衣橱，后续穿搭可自动送达 Mac，也可打开 .naiwa 穿搭文件。支持“打开奶蛙”、直接试穿初始衣橱的蓝色短袖、哪吒装和小黑裙。适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
 ---
 
 # 奶蛙换装
@@ -10,6 +10,10 @@ Accept **one garment photo** and a brief prompt. Use the included `assets/naiwa-
 ## Choose the user's wardrobe
 
 For setup, connection, disconnection or delivery troubleshooting, use `references/remote-wardrobe.md`. Setting up sync or publishing the feature does not authorize delivery of an old outfit. For a new try-on, use the current user's local wardrobe when running on their desktop. In a remote task, check for that user's active private pairing before choosing a delivery route. If paired, deliver the new final outfit as part of the same request. An explicit preview-only or file-only request takes precedence.
+
+## Open the starter wardrobe or wear a saved example
+
+When the wearer asks to open the pet or try one of the three supplied looks, no clothing attachment is needed. On their own Mac, run `wardrobe.py --start`. On their own Windows desktop, run `desktop_pet.py --start`. The first start opens the blue shirt. An existing wearer keeps their selected outfit. To switch a local pet to a named starter, use the same platform's script with `--wear PATH` and the outfit from `scripts/starter-outfits/`. The blue shirt is `blue-shirt.naiwa`, the Nezha red vest is `nezha.naiwa`, and the little black dress is `black-dress.naiwa`. Each includes its original animation. These starters also appear when the wearer first requests a custom fit. On a remote task, offer the ready-made file or use an active authorized pairing for a requested named outfit.
 
 ## Identify the garment
 
