@@ -1,11 +1,15 @@
 ---
 name: naiwa-wardrobe
-description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿图，自动将穿搭和形象图存入当前用户的衣橱，并打开独立悬浮桌宠；在 Mac 的同一只奶蛙上自动换装并保留悬停大笑，也可打开 .naiwa 穿搭文件。适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
+description: 用户只发一张短袖上衣照片，说“给奶蛙穿上这件”“奶蛙换装”或“试穿”，即用内置的侧身奶蛙底图在 macOS 或 Windows 本机生成试穿图，自动将穿搭和形象图存入当前用户的衣橱，并打开独立悬浮桌宠；在 Mac 的同一只奶蛙上自动换装并保留悬停大笑，支持配对远程对话衣橱，后续穿搭可自动送达 Mac，也可打开 .naiwa 穿搭文件。适用于 WorkBuddy 和 Codex。Use for one-photo Naiwa frog shirt try-on.
 ---
 
 # 奶蛙换装
 
 Accept **one garment photo** and a brief prompt. Use the included `assets/naiwa-side.png` (the author's left-facing frog) and `assets/naiwa-side.json` (its fitted body, sleeve and hands). A first-time user needs only the shirt. Never ask them for the frog, its coordinates, a style description, or a separate app. Never reconstruct the character or fetch a substitute. If a bundled asset is missing, refresh the installation from its source.
+
+## Choose the user's wardrobe
+
+For setup, connection, disconnection or delivery troubleshooting, use `references/remote-wardrobe.md`. Setting up sync or publishing the feature does not authorize delivery of an old outfit. For a new try-on, use the current user's local wardrobe when running on their desktop. In a remote task, check for that user's active private pairing before choosing a delivery route. If paired, deliver the new final outfit as part of the same request. An explicit preview-only or file-only request takes precedence.
 
 ## Identify the garment
 
@@ -25,8 +29,8 @@ Use `dress.py --garment SHIRT --layout WORK/source.json --output WORK/try-on.png
 
 For ordinary requests, show the dressed desktop pet automatically. Keep the full uncropped transparent try-on PNG.
 
-- **Local Mac (WorkBuddy or Codex).** Run `wardrobe.py --image WORK/try-on.png --name NAME`. For every completed try-on, including custom fittings, apply the finished transparent image immediately in the local Mac session. Use the finished animation directory via `--frames` when present. This automatically stores the .naiwa document and the exact PNG preview in the user’s existing wardrobe and displays the outfit. The running Mac pet puts on the outfit in its current window. The native player is installed on first use if necessary. Read the returned JSON. Report the outfit as visible only for `status=visible`, which includes an acknowledgment from the Mac window. For `unconfirmed`, return the saved outfit location and the reported error if present. Relay an upgrade note when a pre-v5 pet is still running.
-- **Remote chat for a Mac user.** Run `wardrobe.py --image WORK/try-on.png --name NAME --export WORK/Outfit.naiwa` and return the single outfit file. A user who already has the live wardrobe pet opens this file to switch outfits. The v6 right-click menu “打开穿搭…” starts in the local Outfits folder on every use. Imported and locally applied outfits are saved there alongside their transparent portraits. Selecting a saved portrait in the pet’s chooser wears its matching outfit. When upgrading from v5 or earlier, have the user quit the old pet once and open the updated player. Use the signed player ZIP bundled under `scripts/viewer/naiwa-mac-app.zip` and return the outfit file beside the player's download for the first launch. An open Mac cannot receive a file directly from a remote chat session.
+- **Local Mac (WorkBuddy or Codex).** Run `wardrobe.py --image WORK/try-on.png --name NAME`. For every completed try-on, including custom fittings, apply the finished transparent image immediately in the local Mac session. Use the finished animation directory via `--frames` when present. This automatically stores the .naiwa document and the exact PNG preview in the user’s existing wardrobe and displays the outfit. The running Mac pet puts on the outfit in its current window. The native player is installed on first use if necessary. Read the returned JSON. Report the outfit as visible only for `status=visible`, which includes an acknowledgment from the Mac window. For `unconfirmed`, return the saved outfit location and the reported error if present. Relay any returned upgrade note.
+- **Remote chat for a Mac user.** Export a finished outfit with `wardrobe.py --image WORK/try-on.png --name NAME --export WORK/Outfit.naiwa` (add `--frames DIRECTORY` for custom animation). For an active pairing, follow `references/remote-wardrobe.md` to send that exact file immediately. Report the sender's actual delivery status. If unpaired, offer the one-time connection and make the outfit file available for opening in the Mac player. An open Mac receives paired outfits into its Outfits folder alongside their transparent PNGs. The right-click menu “打开穿搭…” lets the wearer switch back to an earlier outfit.
 - **Local Windows.** Run `desktop_pet.py --image WORK/try-on.png --name NAME`. It saves the complete wearable and its original PNG to this Windows user’s Outfits folder, then refreshes the current pet. Supply `--frames DIRECTORY` for a finished custom sequence. Report visibility only after the viewer returns `status=visible`; return the existing launcher for reopening. For a first portable Windows export from another host, run `desktop_pet.py --image WORK/try-on.png --platform windows --output-root WORK --no-launch` and return the complete folder as a ZIP.
 - **Preview only.** Return the try-on PNG when explicitly requested. For a deliberately custom pose, pass `--static` to wardrobe.py to use the Mac wardrobe without hover frames. The default animated pose uses the bundled original.
 

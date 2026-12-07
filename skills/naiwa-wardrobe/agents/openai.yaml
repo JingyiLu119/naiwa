@@ -1,4 +1,4 @@
 interface:
   display_name: "奶蛙换装"
-  short_description: "上传一张短袖照片，让奶蛙换装，自动保存到自己的衣橱并显示桌宠"
+  short_description: "发一张短袖照片给奶蛙换装，自动存入本机或已配对 Mac 的衣橱"
   default_prompt: "用 $naiwa-wardrobe 给奶蛙穿上这件。"

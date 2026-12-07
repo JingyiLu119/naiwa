@@ -32,7 +32,13 @@
 
 **Mac** 用一个常驻的原生 App 显示奶蛙。本机 Codex 或 WorkBuddy 收到新的短袖照片后，Skill 会为衣服生成试穿图和捧腹笑动画，在原窗口里换装，同时将完整的穿搭文件和透明 PNG 存进衣橱。衣橱属于当前系统账户。Mac 的文件夹在 `~/Library/Application Support/NaiwaWardrobe/Live/Outfits`。第一次运行时会准备播放器。拖动过的奶蛙会留在原处。退出再打开会穿着上次的衣服。
 
-**在远程对话里**可以让助手返回一个 `.naiwa` 穿搭文件。打开文件后，穿搭会存进这台 Mac 的衣橱。右键点奶蛙，选「打开穿搭…」，就能在衣橱文件夹中选择以前的奶蛙形象再穿一次。首次升级到 6.0 时，请先从奶蛙的右键菜单退出旧桌宠，再打开新版。[下载 Mac 衣橱播放器](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip)
+**在远程对话里给 Mac 换装**需要先连接一次。每位用户选择一个自己的公开 GitHub 项目，或一个已向其对话助手授予写权限的公开项目。每人单独配对。GitHub 保存加密的穿搭和清单，衣名、图片和配对密钥不会随投递公开；密文的大小、提交时间和历史可见。
+
+1. 先从旧版奶蛙右键菜单退出，打开 7.0 或更新的衣橱播放器。它会沿用这台 Mac 上已有的衣橱。[下载 Mac 衣橱播放器](https://raw.githubusercontent.com/JingyiLu119/naiwa/main/skills/naiwa-wardrobe/scripts/viewer/naiwa-mac-app.zip)
+2. 在装有最新版 Skill、可以写入该项目的对话中说「把我的 Mac 衣橱与 `用户名/项目名` 配对，以后新穿搭自动送过去」。助手会生成一个仅供你使用的 `.naiwapair` 文件。请在 Mac 上打开一次，也可以从奶蛙菜单选「连接对话衣橱…」打开它。首次打开空衣橱时，直接在「打开奶蛙穿搭或连接衣橱」窗口选这份文件。配对后，菜单栏的「奶蛙」会等待第一件穿搭。这个文件含有密钥，请私下保存。
+3. 以后在能读取这份配对资料的对话中发衣服，说「给奶蛙穿上这件」。助手投递后，联网运行的奶蛙会自动入柜并换装。桌宠退出期间收到的衣服会在下次打开后补收。右键选「打开穿搭…」可找回以前的衣服，选「立即收取穿搭」可主动检查。
+
+只想偶尔传一件时，也可以让助手导出 `.naiwa` 文件，在 Mac 打开即可入柜。
 
 **Windows** 换装时会将整套 `.naiwa` 和透明 PNG 自动存入当前 Windows 账户的 `%LOCALAPPDATA%\NaiwaWardrobe\Outfits`，并通过系统自带的 Windows PowerShell 和 WPF 在同一个窗口里更新试穿图。Windows 版可通过 `Start-Naiwa.cmd` 重新打开。
 

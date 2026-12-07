@@ -184,13 +184,17 @@ def commit_files(directory, parent, files):
     return git(directory, "commit-tree", tree, *parents, "-m", "Deliver an encrypted wardrobe item").stdout.strip().decode("ascii")
 
 
+def configure_remote(directory, repository):
+    git(directory, "init", "--quiet", "--bare")
+    git(directory, "remote", "add", "origin", f"https://github.com/{repository}.git")
+    git(directory, "config", "remote.origin.promisor", "true")
+    git(directory, "config", "remote.origin.partialclonefilter", "blob:none")
+
+
 def publish(repository, channel, cipher, identity, outfit):
     with tempfile.TemporaryDirectory(prefix="naiwa-publish-") as tmp:
         directory = Path(tmp)
-        git(directory, "init", "--quiet", "--bare")
-        git(directory, "remote", "add", "origin", f"https://github.com/{repository}.git")
-        git(directory, "config", "remote.origin.promisor", "true")
-        git(directory, "config", "remote.origin.partialclonefilter", "blob:none")
+        configure_remote(directory, repository)
         for attempt in range(4):
             base, prior = fetch_base(directory, channel)
             files = encrypted_files(cipher, channel, identity, outfit, prior)
