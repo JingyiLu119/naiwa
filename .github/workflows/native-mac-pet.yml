@@ -6,6 +6,9 @@ on:
       - "tests/make_hover_fixture.py"
       - "tests/live_wardrobe_smoke.py"
       - "tests/wardrobe_sync_smoke.py"
+      - "tests/test_wardrobe_connector.js"
+      - "skills/naiwa-wardrobe/scripts/publish-with-github.js"
+      - "skills/naiwa-wardrobe/scripts/wardrobe_sync_bridge.py"
       - "skills/naiwa-wardrobe/scripts/wardrobe_sync.py"
       - "skills/naiwa-wardrobe/scripts/wardrobe.py"
       - "skills/naiwa-wardrobe/scripts/*laugh*.py"
@@ -19,6 +22,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      - name: Verify connector delivery with an offline mock
+        run: node --test tests/test_wardrobe_connector.js
       - name: Build universal macOS bundle
         shell: bash
         run: |
